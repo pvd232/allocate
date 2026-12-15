@@ -1,0 +1,170 @@
+# Your first Allocate worker
+
+Use a terminal on your Mac or Linux computer. **Steps 1–3 create no VM.** Stop there if you only want to preview.
+
+## 1. Install the preview
+
+```sh
+uv tool install git+https://github.com/pvd232/allocate.git@a575ff72b573fe0ca9baf297bba83a0daacd897c
+allocate --version
+```
+
+**See `allocate 0.1.0a1`?** Continue. This installs the [reviewed build](https://github.com/pvd232/allocate/commit/a575ff72b573fe0ca9baf297bba83a0daacd897c) directly from GitHub.
+
+<details>
+<summary>Missing a command or already have an executable named allocate?</summary>
+
+- On macOS with Homebrew, install just the missing tools. Use [`brew install uv`](https://formulae.brew.sh/formula/uv), [`brew install git`](https://formulae.brew.sh/formula/git) or [`brew install --cask gcloud-cli`](https://formulae.brew.sh/cask/gcloud-cli).
+- On Linux, install [uv](https://docs.astral.sh/uv/getting-started/installation/) and the [Google Cloud CLI](https://docs.cloud.google.com/sdk/docs/install-sdk) for your distribution. On Ubuntu, `sudo apt install git openssh-client` supplies Git and SSH.
+- Allocate requires Python 3.11 or newer. If needed, add `--python 3.14` to the install command.
+- If the install succeeded but your shell can't find Allocate, run `uv tool update-shell` and open a new terminal. If another program answers, run `type -a allocate` and check which executable comes first before proceeding.
+
+</details>
+
+## 2. Open your project and sign in
+
+Open a trusted Git project. Allocate sends the committed branch and can run its build scripts.
+
+```sh
+git status
+allocate init
+```
+
+| When you see | What to do |
+| --- | --- |
+| `Sign in with gcloud?` | Type `y`. Choose the Google account with project access in the browser. Return to the terminal. |
+| A list of projects | Enter the **project ID**. Allocate selects a single available project automatically. |
+| A project and account | Check both. If both are correct and no check shows `×`, continue to step 3. |
+| `×` next to a check | Open the matching section below. Keep any `--gcp-project` flag in the suggested fix. Retry `allocate init`. |
+
+<details>
+<summary>I need a checkout or GitHub access</summary>
+
+A local Git repository with one commit is enough. For a private GitHub repo, install [GitHub CLI](https://cli.github.com/), then replace `OWNER/REPO` and `REPO` below.
+
+```sh
+gh auth login --web --git-protocol https
+gh repo clone OWNER/REPO
+cd REPO
+```
+
+Approve sign-in in your browser. On an existing shallow checkout, use `git fetch --unshallow`. Return to step 2. Allocate leaves Git credentials on your computer.
+
+</details>
+
+<details>
+<summary>The account or project is missing or wrong</summary>
+
+Check `gcloud config list`. To change the active defaults, run [`gcloud auth login`](https://docs.cloud.google.com/sdk/gcloud/reference/auth/login) and `gcloud config set project PROJECT_ID` with your project ID. Check for overrides in `allocate.toml` and `~/.config/allocate/config.toml`.
+
+If you need a project, follow [Create a project](https://docs.cloud.google.com/resource-manager/docs/creating-managing-projects). For billing, open [Billing → My Projects](https://console.cloud.google.com/billing/projects). On the project row, choose **Actions → Change billing** and select the approved account. If the option is unavailable, contact your administrator.
+
+</details>
+
+<details>
+<summary>Setup required, missing permissions or an existing Cloud NAT gateway</summary>
+
+**On a managed project**, send the failing check and project ID to your administrator. If they provide a gateway, put the following in the repository's `allocate.toml`, using its actual region. Update existing sections in place.
+
+```toml
+[gcp]
+regions = ["us-east4"]
+
+[network]
+nat = "existing"
+```
+
+Allocate leaves this gateway in place. If the check says no gateway covers the subnet, confirm the region with your administrator. If you meant to use automatic cleanup, remove the `nat` override.
+
+**If you administer this project**, confirm billing and the default network are available. Replace `PROJECT_ID` in both commands with the ID shown by `allocate init`. A failed first run can leave the selection unsaved.
+
+```sh
+allocate init --admin --gcp-project PROJECT_ID --plan
+```
+
+Review the project and missing resources. To enable required APIs and set up the worker identity, IAP access and applicable NAT cleanup infrastructure, run the following. These changes persist after release.
+
+```sh
+allocate init --admin --gcp-project PROJECT_ID
+```
+
+If an API is still activating, wait and retry. Run `allocate init` again and verify the project before continuing. [Project permissions](../README.md#onboarding-and-permissions) and the [IAP guide](https://docs.cloud.google.com/iap/docs/using-tcp-forwarding) cover access requirements.
+
+</details>
+
+## 3. Preview the worker
+
+```sh
+allocate doctor
+allocate cpu --standard --duration 30m --plan
+```
+
+**Continue when you see `Ranked zones` and the right project, branch and commit.** Commit any edits you want to send and repeat the preview. If the branch is missing, return to your checkout.
+
+Review any `!` warning. Stop on `×` or `No eligible zones` and follow the reported fix. For a temporary quota error (429), wait a minute and repeat the check.
+
+**Just testing the connection?** Leave the remote files unchanged. If you want to keep edits, set up recovery now.
+
+<details>
+<summary>I want to save edits with VIPER</summary>
+
+If the branch already contains a committed GCS destination in `viper.toml`, run `allocate doctor viper`. Otherwise, for a new configuration, preview the private storage destination.
+
+```sh
+allocate init --viper --plan
+```
+
+If the destination is correct, create it. A new private US bucket can incur storage charges.
+
+```sh
+allocate init --viper
+```
+
+Review the generated file, then commit it and check access.
+
+```sh
+git add viper.toml
+git commit -m "Configure VIPER recovery" -- viper.toml
+allocate doctor viper
+```
+
+Confirm the worker has [bucket access](recovery.md#access-and-isolation). Bucket creation alone does not grant it. Repeat step 3 so the plan shows the new commit.
+
+</details>
+
+## 4. Start and connect
+
+**The next command starts billable compute.** This example uses a standard CPU with a 30-minute limit.
+
+```sh
+allocate cpu --standard --duration 30m
+```
+
+When you see **CPU worker**, keep the instance name and deadline. Wait for the SSH shortcut, then connect.
+
+```sh
+ssh cpu
+```
+
+On the VM, run `ls ~/projects` to find your checkout. If the shortcut fails, run `allocate ssh cpu` locally and retry. If you stop here, still follow step 5.
+
+## 5. Finish on the launching computer
+
+If you edited files, stage new ones you want to keep with `git add`. VIPER recovery saves tracked changes and valid pointers. Copy ignored files or work without recovery somewhere safe first.
+
+Run `exit` in SSH. In your original terminal, check which CPU you are about to release.
+
+```sh
+allocate status
+```
+
+Confirm the name matches step 4. If you have multiple CPUs, replace `cpu` with the exact instance name.
+
+```sh
+allocate release cpu
+allocate status
+```
+
+**Done** means you saw `Released … and its boot disk.` and the instance disappeared from status. If release stops, the VM can still cost money. Fix the reported issue and retry.
+
+To resume on a fresh worker, see [save and restore](recovery.md).

@@ -86,8 +86,9 @@ class Cloud:
             # User tokens otherwise draw from the CLI's shared quota even when
             # the Resource Manager URL already names the selected project.
             billing = url.startswith("https://cloudbilling.googleapis.com/")
-            project_read = method == "GET" and url == (
-                f"https://cloudresourcemanager.googleapis.com/v1/projects/{self.project}"
+            project = f"https://cloudresourcemanager.googleapis.com/v1/projects/{self.project}"
+            project_read = (method == "GET" and url == project) or (
+                method == "POST" and url == project + ":testIamPermissions"
             )
             if (billing or project_read) and self.account != self.service_account:
                 request.add_header("X-Goog-User-Project", self.project)

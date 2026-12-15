@@ -6,28 +6,23 @@ This is an alpha preview for macOS and Linux. Start with a private development p
 
 ## Quick start
 
-Install [uv](https://docs.astral.sh/uv/), Git, OpenSSH and the [Google Cloud CLI](https://cloud.google.com/sdk/docs/install). From the root of this preview checkout, install Allocate as an isolated tool. It requires Python 3.11 or later.
+**[Start here · Your first worker](docs/first-worker.md)** walks through installation, sign-in, a launch preview and cleanup. Expand a troubleshooting section only when you need it.
 
-```sh
-uv tool install .
-allocate --version
-```
-
-If your shell cannot find `allocate`, run `uv tool update-shell` and open a new terminal. You can now work outside this checkout. To install a wheel instead, pass its path to `uv tool install`.
-
-Change to the Git project you want to run. Allocate infers the repository, active gcloud account and cloud project. If you already have access to a prepared project, start with `allocate doctor`. Otherwise, run `allocate init` first.
+Already have Allocate and a prepared Google Cloud project? Run this inside your Git checkout.
 
 ```sh
 allocate doctor
-allocate cpu --spot --duration 8h --plan
+allocate cpu --standard --duration 30m --plan
 ```
 
-A plan creates no resources. Drop the plan flag to start billable compute. Check the receipt for the selected zone, boot image, revision and SSH command.
+Check the project, branch and commit. When you see **Ranked zones**, remove `--plan` to start billable compute.
 
 ```sh
-allocate cpu --spot --duration 8h
+allocate cpu --standard --duration 30m
 ssh cpu
 ```
+
+Run `exit` to disconnect, then `allocate release cpu` on the launching computer to retire the worker. To preserve changes, [configure recovery before launch](#pick-up-where-you-left-off).
 
 For a GPU, choose a time limit or supply one in your project configuration. The current GPU shape uses one L4.
 

@@ -34,8 +34,8 @@ allocate init
 | --- | --- |
 | `Sign in with gcloud?` | Type `y`. Choose the Google account with project access in the browser. Return to the terminal. |
 | A list of projects | Enter the **project ID**. Allocate selects a single available project automatically. |
-| A project and account | Check both. If they're correct, continue to step 3. |
-| `×` next to a check | Follow the fix below that line. Run `allocate init` again. |
+| A project and account | Check both. If both are correct and no check shows `×`, continue to step 3. |
+| `×` next to a check | Open the matching section below. Keep any `--gcp-project` flag in the suggested fix. Retry `allocate init`. |
 
 <details>
 <summary>I need a checkout or GitHub access</summary>
@@ -76,19 +76,19 @@ nat = "existing"
 
 Allocate leaves this gateway in place. If the check says no gateway covers the subnet, confirm the region with your administrator. If you meant to use automatic cleanup, remove the `nat` override.
 
-**If you administer this project**, confirm billing and the default network are available. Preview setup first.
+**If you administer this project**, confirm billing and the default network are available. Replace `PROJECT_ID` in both commands with the ID shown by `allocate init`. A failed first run can leave the selection unsaved.
 
 ```sh
-allocate init --admin --plan
+allocate init --admin --gcp-project PROJECT_ID --plan
 ```
 
 Review the project and missing resources. To enable required APIs and set up the worker identity, IAP access and applicable NAT cleanup infrastructure, run the following. These changes persist after release.
 
 ```sh
-allocate init --admin
+allocate init --admin --gcp-project PROJECT_ID
 ```
 
-If an API is still activating, wait and rerun the command. [Project permissions](../README.md#onboarding-and-permissions) and the [IAP guide](https://docs.cloud.google.com/iap/docs/using-tcp-forwarding) cover access requirements.
+If an API is still activating, wait and retry. Run `allocate init` again and verify the project before continuing. [Project permissions](../README.md#onboarding-and-permissions) and the [IAP guide](https://docs.cloud.google.com/iap/docs/using-tcp-forwarding) cover access requirements.
 
 </details>
 
@@ -114,10 +114,15 @@ If the branch already contains a committed GCS destination in `viper.toml`, run 
 allocate init --viper --plan
 ```
 
-If the destination is correct, run the first line below. This can create a private US bucket and incur storage charges. Review the generated file before committing it.
+If the destination is correct, create it. A new private US bucket can incur storage charges.
 
 ```sh
 allocate init --viper
+```
+
+Review the generated file, then commit it and check access.
+
+```sh
 git add viper.toml
 git commit -m "Configure VIPER recovery" -- viper.toml
 allocate doctor viper
@@ -147,10 +152,15 @@ On the VM, run `ls ~/projects` to find your checkout. If the shortcut fails, run
 
 If you edited files, stage new ones you want to keep with `git add`. VIPER recovery saves tracked changes and valid pointers. Copy ignored files or work without recovery somewhere safe first.
 
-Run `exit` in SSH. In your original terminal, check the instance name before releasing. If you have multiple CPUs, replace `cpu` with the exact name from step 4.
+Run `exit` in SSH. In your original terminal, check which CPU you are about to release.
 
 ```sh
 allocate status
+```
+
+Confirm the name matches step 4. If you have multiple CPUs, replace `cpu` with the exact instance name.
+
+```sh
 allocate release cpu
 allocate status
 ```

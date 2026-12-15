@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from allocator import progress
 
@@ -91,6 +91,32 @@ class SetupOutput(unittest.TestCase):
             self.assertEqual(stop.call_args_list[0].args[1], signal.SIGTERM)
             self.assertNotIn("private-arg", str(failure.exception))
             self.assertIn("starting", err.getvalue())
+
+    def test_denied_final_signal_preserves_timeout_and_reports_cleanup(self):
+        send = os.killpg
+
+        def deny_final(pid, sig):
+            if sig == signal.SIGKILL:
+                raise PermissionError
+            return send(pid, sig)
+
+        with (
+            patch.object(os, "killpg", side_effect=deny_final),
+            redirect_stderr(io.StringIO()) as err,
+            self.assertRaises(subprocess.TimeoutExpired) as failure,
+        ):
+            progress.run_setup(["sleep", "10"], timeout=0.2)
+        self.assertEqual(failure.exception.cmd, "worker setup")
+        self.assertIn("could not confirm installer cleanup", err.getvalue())
+
+    def test_permission_failure_for_live_leader_is_visible(self):
+        process = Mock()
+        process.poll.return_value = None
+        with (
+            patch.object(os, "killpg", side_effect=PermissionError),
+            self.assertRaises(PermissionError),
+        ):
+            progress._signal_group(process, signal.SIGTERM)
 
     def test_phase_file_uses_launch_clock_and_stops_after_setup(self):
         # Keep simulated ticks exactly representable at whole-second boundaries.

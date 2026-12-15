@@ -9,7 +9,7 @@ import tempfile
 from dataclasses import replace
 from pathlib import Path
 
-from . import config, gcp_setup, git_access, iap, network, viper_setup, worker
+from . import config, gcp_setup, git_access, iap, network, progress, viper_setup, worker
 from .capacity_advisor import placement_regions
 from .cloud import ApiError, Cloud
 
@@ -278,7 +278,8 @@ def run(args, settings, repo):
         return _emit(rows, args.json)
 
     try:
-        settings = _identity(args, settings, repo, interactive)
+        with progress.pause():
+            settings = _identity(args, settings, repo, interactive)
         if not settings.account and not shutil.which("gcloud"):
             raise FileNotFoundError("gcloud")
         if not settings.account:

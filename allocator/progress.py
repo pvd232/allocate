@@ -6,14 +6,15 @@ import subprocess
 import sys
 import tempfile
 import time
-from contextlib import contextmanager, suppress
-from threading import Event, Thread
+from contextlib import contextmanager, nullcontext, suppress
+from threading import Event, Lock, Thread
 
 
 class Reporter:
     def __init__(self, message):
         self.started = self.last = time.monotonic()
         self.current = (message, "")
+        self.terminal = Lock()
         self.shown = ("", "")
         self.stages = None
 
@@ -42,7 +43,8 @@ class Reporter:
 
     def run(self, stop):
         while not stop.wait(1):
-            self.tick(time.monotonic())
+            with self.terminal:
+                self.tick(time.monotonic())
 
 
 _active = None
@@ -63,6 +65,11 @@ def reporting(message):
         _active = None
         stop.set()
         thread.join()
+
+
+def pause():
+    """Give interactive prompts exclusive use of the terminal."""
+    return _active.terminal if _active else nullcontext()
 
 
 def stage(message, observation=""):
@@ -86,18 +93,29 @@ _SUMMARY = (
 )
 
 
+def _signal_group(process, sig):
+    """Keep the original setup failure if the group outlives its leader."""
+    try:
+        os.killpg(process.pid, sig)
+    except ProcessLookupError:
+        pass
+    except PermissionError:
+        if process.poll() is None:
+            raise
+        # macOS may deny a final signal after the leader has been reaped.
+        print("Warning: could not confirm installer cleanup.", file=sys.stderr)
+
+
 def _stop_setup(process, isolated):
     # Give the installation script time to run its EXIT trap before rollback.
     if isolated:
-        with suppress(ProcessLookupError):
-            os.killpg(process.pid, signal.SIGTERM)
+        _signal_group(process, signal.SIGTERM)
     else:
         process.terminate()
     with suppress(subprocess.TimeoutExpired):
         process.wait(timeout=5)
     if isolated:
-        with suppress(ProcessLookupError):
-            os.killpg(process.pid, signal.SIGKILL)
+        _signal_group(process, signal.SIGKILL)
     elif process.returncode is None:
         process.kill()
     process.wait()

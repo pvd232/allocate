@@ -46,7 +46,7 @@ def deadline(vm):
 
 
 def path_for(name, owner):
-    """Return a lease path only for a full Allocate VM name."""
+    """Resolve a generated Allocate VM name to its lease path."""
     role(name)
     if not re.fullmatch("[0-9a-f]{32}", owner):
         raise ValueError("Invalid lease owner")

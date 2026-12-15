@@ -1,7 +1,4 @@
-"""Read-only validation of every Allocate argument, help example and documentation.
-
-No Google Cloud calls, VM mutations or credential loading.
-"""
+"""Validate Allocate argument names, help examples, and documentation."""
 
 import argparse
 import ast
@@ -47,7 +44,7 @@ def walk(parser, path=()):
 
 
 def inventory():
-    """Return actual parser declarations, not a manually maintained flag list."""
+    """Collect argument declarations from the parser tree."""
     cli, _ = parse_cli(["cpu"])
     return list(walk(cli))
 
@@ -77,7 +74,7 @@ def audit_parser():
 
 
 def documented_commands(text):
-    """Read inline commands and shell-code lines without executing either."""
+    """Extract inline commands and shell-code lines."""
     for item in INLINE.findall(text):
         item = item.strip()
         if item.startswith("allocate ") and not re.match(r"allocate\s+\d", item):
@@ -89,7 +86,7 @@ def documented_commands(text):
 
 
 def parse_documented(command):
-    """Validate a documented command against the parser without dispatching."""
+    """Validate documented command syntax using the parser."""
     words = shlex.split(command)
     if not words or words[0] != "allocate":
         return
@@ -110,7 +107,7 @@ def parse_documented(command):
                 tuple(normalized) in paths
                 and "the following arguments are required" in errors.getvalue()
             ):
-                return  # an inline reference to a command, not an example
+                return  # Accept abbreviated command references
             raise ValueError(
                 f"{command}: parse exit {exc.code}: {errors.getvalue().strip()}"
             ) from None
@@ -135,7 +132,7 @@ def audit_text():
         for flag in OPTION_TOKEN.findall(content):
             if flag not in all_options | EXTERNAL_DOC_OPTIONS | {"--check"}:
                 errors.append(f"{file.relative_to(ROOT)}: undocumented option {flag}")
-        # The forbidden terms mean a VM name specifically, not a GCP numeric ID.
+        # Scan descriptions of full VM names.
         for match in BAD_TERMS.finditer(content):
             errors.append(f"{file.relative_to(ROOT)}: obsolete {match.group(0)!r}")
         for command in documented_commands(content):
@@ -147,7 +144,7 @@ def audit_text():
             parse_documented("allocate " + cmd)
         except (ValueError, IndexError) as exc:
             errors.append(f"{source}: {exc}")
-    # Check all source docstrings, not only the rendered help and Markdown.
+    # Include package, test, and tooling docstrings.
     for file in sorted(
         path
         for directory in ("allocator", "tests", "tools")
@@ -180,9 +177,13 @@ def audit_text():
 
 
 def main():
-    """Exit unsuccessfully if parser declarations, examples or docs have drifted."""
+    """Report parser, example, and documentation drift through the exit code."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--check", action="store_true", help="Validate without changes")
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Check parser and documentation consistency",
+    )
     parser.parse_args()
     errors = audit_parser()
     text_errors, commands, flags = audit_text()

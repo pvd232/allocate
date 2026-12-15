@@ -1,8 +1,4 @@
-"""Canonical names for Allocate's public command-line interface.
-
-The GCP API and persisted lease/JSON keys deliberately retain their existing
-spelling. These terms govern user-visible identifiers, metavariables, and help.
-"""
+"""Canonical names for Allocate identifiers, arguments, and help text."""
 
 VM_NAME = "VM_NAME"
 VM_NAME_LABEL = "VM name"
@@ -13,8 +9,7 @@ PROJECT_ID = "PROJECT_ID"
 IMAGE_NAME = "IMAGE_NAME"
 TARGET = "TARGET"
 
-# Every value-taking option has one metavar, regardless of its subcommand.
-# Boolean switches are intentionally absent; they do not accept a value.
+# Canonical metavar for each value-taking option.
 OPTION_METAVARS = {
     "--branch": "BRANCH",
     "--duration": "DURATION",
@@ -65,7 +60,7 @@ def argument_metavar(prog, names):
     return POSITIONAL_METAVARS.get(name)
 
 
-# Concrete, non-secret sample values used only to parse documented examples.
+# Sample values for parsing documented examples.
 PLACEHOLDERS = {
     VM_NAME: "allocate-gpu-1700000000-12",
     GCP_INSTANCE_ID: "1234567890",

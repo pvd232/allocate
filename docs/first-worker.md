@@ -140,7 +140,7 @@ Confirm the worker has [bucket access](recovery.md#access-and-isolation). Bucket
 allocate cpu --standard --duration 30m
 ```
 
-When you see **CPU worker**, keep the **VM name** and deadline. The VM name is the full `allocate-cpu-…` value, not the numeric GCP instance ID. Wait for the SSH shortcut, then connect.
+When you see **CPU worker**, keep the **VM name** (the full `allocate-cpu-…` value) and deadline. Use the SSH shortcut to connect.
 
 ```sh
 ssh cpu
@@ -158,13 +158,13 @@ Run `exit` in SSH. In your original terminal, check which CPU you are about to r
 allocate status
 ```
 
-Confirm the **VM name** matches step 4. If you have multiple CPUs, replace `cpu` with that exact `VM_NAME` in `allocate release VM_NAME`.
+Confirm the **VM name** matches step 4. For multiple CPUs, release the selected worker with `allocate release VM_NAME`.
 
 ```sh
 allocate release cpu
 allocate status
 ```
 
-**Done** means you saw `Released … and its boot disk.` and the VM name disappeared from status. If release stops, the VM can still cost money. Fix the reported issue and retry.
+A successful release prints `Released … and its boot disk.` Confirm `allocate status` lists the remaining VMs. If release stops, the VM can still cost money. Fix the reported issue and retry.
 
 To resume on a fresh worker, see [save and restore](recovery.md).

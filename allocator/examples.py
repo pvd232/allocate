@@ -193,7 +193,7 @@ EXAMPLES = {
         (f"release {nomenclature.VM_NAME}", "Release one worker by full name"),
         (
             f"release {nomenclature.VM_NAME} --no-save",
-            "Delete without saving local work",
+            "Delete the VM and discard pending workspace changes",
         ),
     ],
     "image": [

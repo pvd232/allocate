@@ -2,6 +2,7 @@
 
 import io
 import json
+import re
 import runpy
 import shlex
 import signal
@@ -662,8 +663,30 @@ class ExampleInvocations(unittest.TestCase):
 
     def test_every_printed_invocation(self):
         """Exercise every distinct printed example through the executable CLI."""
-        for command in sorted({cmd for rows in EXAMPLES.values() for cmd, _ in rows}):
-            words = [VALUES.get(token, token) for token in shlex.split(command)]
+        examples = sorted({cmd for rows in EXAMPLES.values() for cmd, _ in rows})
+        self.check_invocations(map(shlex.split, examples))
+
+    def test_first_worker_guide(self):
+        """Dispatch only Allocate commands from the guide’s shell examples."""
+        guide = (CLI.parents[1] / "docs/first-worker.md").read_text()
+        commands = [
+            shlex.split(line, comments=True)[1:]
+            for block in re.findall(r"(?ms)^```sh[ \t]*\n(.*?)^```[ \t]*$", guide)
+            for line in block.splitlines()
+            if line.startswith("allocate ")
+        ]
+        self.assertIn(["doctor"], commands)
+        self.assertIn(["release", "cpu"], commands)
+        self.assertEqual(
+            {"--plan" in cmd for cmd in commands if cmd[:1] == ["cpu"]},
+            {False, True},
+            "Show both a CPU preview and a launch",
+        )
+        self.check_invocations(commands)
+
+    def check_invocations(self, commands):
+        for command in commands:
+            words = [VALUES.get(token, token) for token in command]
             for mock in [self.client, *self.effects.values()]:
                 mock.reset_mock()
             out, err = io.StringIO(), io.StringIO()

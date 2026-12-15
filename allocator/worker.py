@@ -267,6 +267,7 @@ _MODULES = (
     "locations",
     "metadata",
     "network",
+    "nomenclature",
     "onboarding",
     "ownership",
     "preempt",

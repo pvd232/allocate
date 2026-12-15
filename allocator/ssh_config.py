@@ -6,9 +6,14 @@ import pwd
 import re
 import shlex
 import shutil
+import socket
 import subprocess
 import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+from . import latency
 
 PREFIX = {kind: "allocate-" + kind for kind in ("cpu", "gpu")}
 
@@ -126,6 +131,56 @@ def alias(vm, instance_id, *, short, project, account, zone):
 {end}"""
 
 
+def _exchange(channel, vm):
+    """Verify the host before timing echoes. Exclude SSH login and the first echo."""
+    samples = []
+    host = ""
+    try:
+        channel.settimeout(30)
+        with channel.makefile("rb") as stream:
+            host = stream.readline(160).strip().decode(errors="replace")
+            if host == vm:
+                channel.settimeout(2)
+                for i in range(6):
+                    line = f"{i}\n".encode()
+                    start = time.perf_counter_ns()
+                    channel.sendall(line)
+                    if stream.readline(16) != line:
+                        break
+                    if i:
+                        samples.append((time.perf_counter_ns() - start) / 1e6)
+    except OSError:
+        pass
+    finally:
+        channel.close()
+    return host, samples
+
+
+def _verify(command, vm, short, zone):
+    """Use the existing verified IAP connection. Never open a separate probe."""
+    remote = r"""hostname -s && while IFS= read -r x; do printf '%s\n' "$x"; done"""
+    client, child = socket.socketpair()
+    with client, ThreadPoolExecutor(max_workers=1) as pool:
+        reply = pool.submit(_exchange, client, vm)
+        with child:
+            check = subprocess.run(
+                [*command, remote],
+                check=False,
+                stdin=child,
+                stdout=child,
+                stderr=subprocess.PIPE,
+                timeout=30,
+                text=True,
+            )
+        if check.returncode:
+            raise RuntimeError(check.stderr.strip() or f"SSH failed for {short}")
+        host, samples = reply.result()
+    if host != vm:
+        raise RuntimeError(f"SSH returned the wrong host for {short}.")
+    if len(samples) >= 3:
+        latency.record(zone.rsplit("-", 1)[0], samples)
+
+
 def sync(
     short, vm=None, instance_id=None, *, project, account, zone=None, released=None
 ):
@@ -176,20 +231,21 @@ def sync(
                     "-o",
                     "ConnectTimeout=10",
                     short,
-                    "hostname -s",
                 ]
-            check = subprocess.run(
-                command,
-                check=False,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                timeout=30,
-                text=True,
-            )
-            if check.returncode:
-                raise RuntimeError(check.stderr.strip() or f"SSH failed for {short}")
-            if vm and check.stdout.strip() != vm:
-                raise RuntimeError(f"SSH returned the wrong host for {short}.")
+                _verify(command, vm, short, zone)
+            else:
+                check = subprocess.run(
+                    command,
+                    check=False,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    timeout=30,
+                    text=True,
+                )
+                if check.returncode:
+                    raise RuntimeError(
+                        check.stderr.strip() or f"SSH failed for {short}"
+                    )
             if result != original:
                 if (path.read_bytes() if path.exists() else b"") != original:
                     raise RuntimeError(

@@ -13,6 +13,7 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import replace
+from itertools import groupby
 from pathlib import Path
 
 # A worker runs this file directly from an unpacked runtime.
@@ -24,6 +25,7 @@ from allocator import (
     config,
     iap,
     images,
+    latency,
     lifecycle,
     locations,
     network,
@@ -33,10 +35,11 @@ from allocator import (
     restore,
     worker,
 )
-from allocator.capacity_advisor import Request, plan
+from allocator.capacity_advisor import Request
 from allocator.cloud import Cloud
 from allocator.examples import AllocateParser, help_rows
 from allocator.leases import IMAGES, admit, path_for, release
+from allocator.pricing import placement
 
 
 def region_name(value):
@@ -99,13 +102,35 @@ def show_plan(report):
         print("\nRanked zones" + locations.heading(report))
     else:
         print("\nNo eligible zones.")
-    rows = report["ranked"]
-    width = max((len(r["zone"]) for r in rows), default=0)
-    names = [f"{r['zone']:<{width}}  {locations.label(r)}".rstrip() for r in rows]
+
+    # Coalesce only adjacent, otherwise identical choices. JSON keeps every zone.
+    def group_key(row):
+        if "usd_per_hour" not in report:
+            return row
+        return {k: v for k, v in row.items() if k not in ("zone", "checked_at")}
+
+    groups = []
+    first = 1
+    for _, same in groupby(report["ranked"], group_key):
+        rows = list(same)
+        last = first + len(rows) - 1
+        rank = str(first) if first == last else f"{first}–{last}"
+        groups.append((rank, ", ".join(row["zone"] for row in rows), rows[0]))
+        first = last + 1
+    rank_width = max([2, *(len(rank) for rank, _, _ in groups)])
+    width = max((len(zones) for _, zones, _ in groups), default=0)
+    names = [
+        f"{zones:<{width}}  {locations.label(row)}".rstrip() for _, zones, row in groups
+    ]
     column = max(map(len, names), default=0)
     columns = shutil.get_terminal_size(fallback=(120, 24)).columns
-    for i, (name, row) in enumerate(zip(names, rows, strict=True), 1):
+    indent = " " * (rank_width + 4)
+    for name, (rank, _, row) in zip(names, groups, strict=True):
         details = []
+        if "compute_usd_per_hour" in row:
+            details.append(f"${row['compute_usd_per_hour']:.5f}/h")
+        if timing := latency.label(row):
+            details.append(f"SSH {timing}")
         if row["obtainability"] is not None:
             details.append(f"{row['obtainability']:.0%} obtainability")
         if row["estimated_spot_seconds"] is not None:
@@ -115,10 +140,10 @@ def show_plan(report):
         if row["source"].startswith("Flex advice"):
             details.append("Flex forecast unavailable")
         details.append(network.summary(row["network"]))
-        prefix = f"  {i:>2}  {name:<{column}}"
+        prefix = f"  {rank:>{rank_width}}  {name:<{column}}"
         summary = "  ·  ".join(details)
         if len(prefix) + 5 + len(summary) > columns:
-            print(f"{prefix.rstrip()}\n      {summary}")
+            print(f"{prefix.rstrip()}\n{indent}{summary}")
         else:
             print(f"{prefix}  ·  {summary}")
     if report["excluded"]:
@@ -287,7 +312,7 @@ def parse_cli(argv):
         p.add_argument(
             "--region",
             type=region_name,
-            help="Limit placement to one region (default: us-east4)"
+            help="Limit placement to one region. Defaults to US regions ranked by price and SSH latency."
             if kind == "cpu"
             else "Limit placement to one region (default: East Asia)",
         )
@@ -678,7 +703,7 @@ def launch(args, cloud, directory):
     # Source and image checks are independent of machine and zone availability.
     with ThreadPoolExecutor(max_workers=1) as pool:
         ready = pool.submit(inputs)
-        report = plan(cloud, req)
+        report = placement(cloud, req)
         progress.stage(
             "Checking project and image" if args.project else "Checking the VM image"
         )
@@ -718,6 +743,8 @@ def launch(args, cloud, directory):
 
         details["preemption_notice_seconds"] = NOTICE_SECONDS
     report.update(details)
+    if "pricing_error" in report and not (args.plan and args.json):
+        print("CPU prices unavailable. " + report["pricing_error"], file=sys.stderr)
     if args.plan:
         report = locations.annotate(report, worker=bool(lifecycle.local_name()))
         if args.json:

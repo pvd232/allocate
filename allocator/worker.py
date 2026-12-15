@@ -261,6 +261,7 @@ _MODULES = (
     "git_access",
     "iap",
     "images",
+    "latency",
     "leases",
     "lifecycle",
     "locations",

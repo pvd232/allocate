@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from allocator import capacity_advisor as ca
-from allocator import leases, network, progress
+from allocator import leases, network, pricing, progress
 from allocator.cloud import ApiError, Cloud
 from allocator.config import Settings
 
@@ -208,7 +208,20 @@ class AllocatorTests(unittest.TestCase):
             cloud.settings.regions = ()
             query.reset_mock()
             ca.plan(cloud, CPU)
-            query.assert_called_once_with(cloud, CPU, "us-east4", {})
+            self.assertEqual(
+                {call.args[2] for call in query.call_args_list},
+                {
+                    "us-central1",
+                    "us-east1",
+                    "us-east4",
+                    "us-east5",
+                    "us-south1",
+                    "us-west1",
+                    "us-west2",
+                    "us-west3",
+                    "us-west4",
+                },
+            )
             query.reset_mock()
             ca.plan(cloud, GPU)
             self.assertEqual(
@@ -577,7 +590,7 @@ class LeaseTests(unittest.TestCase):
     def test_stale_advice_is_refreshed(self):
         self.report["ranked"][0]["checked_at"] = 0
         with patch.object(
-            ca, "plan", return_value={"ranked": [placement("us-east4-c")]}
+            pricing, "placement", return_value={"ranked": [placement("us-east4-c")]}
         ) as refresh:
             record = leases.admit(self.cloud, CPU, self.report)
         self.assertEqual(record["zone"], "us-east4-c")

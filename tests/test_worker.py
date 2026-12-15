@@ -478,7 +478,7 @@ class Workers(unittest.TestCase):
                 json=as_json,
             )
             with (
-                patch.object(capacity_advisor, "plan", return_value=report),
+                patch("allocator.pricing.placement", return_value=report),
                 patch.object(leases, "admit", side_effect=AssertionError),
                 patch.object(worker, "package", side_effect=AssertionError),
                 redirect_stdout(io.StringIO()) as output,

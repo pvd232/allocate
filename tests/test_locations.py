@@ -107,7 +107,7 @@ class PlacementLocations(unittest.TestCase):
         _, lat, lon = locations._point("Australia/Sydney", TABLE)
         self.assertAlmostEqual(lat, -33 - 52 / 60)
         self.assertAlmostEqual(lon, 151 + 13 / 60)
-        self.assertEqual(locations._miles(("a", 0, 179), ("b", 0, -179)), 138)
+        self.assertEqual(locations.miles(("a", 0, 179), ("b", 0, -179)), 138)
         self.assertIsNone(
             locations._point("America/New_York", "US\tbad\tAmerica/New_York")
         )

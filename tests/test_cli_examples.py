@@ -185,7 +185,7 @@ class ExampleInvocations(unittest.TestCase):
             "model": "STANDARD",
             "seconds": 3600,
         }
-        stub("capacity_advisor.plan").side_effect = lambda *_: dict(
+        stub("pricing.placement").side_effect = lambda *_: dict(
             base, ranked=[zone], excluded={}
         )
         stub(
@@ -243,8 +243,8 @@ class ExampleInvocations(unittest.TestCase):
             return
         self.client.assert_called_once_with(self.settings)
         if command in ("cpu", "gpu"):
-            self.effects["capacity_advisor.plan"].assert_called_once()
-            req = self.effects["capacity_advisor.plan"].call_args.args[1]
+            self.effects["pricing.placement"].assert_called_once()
+            req = self.effects["pricing.placement"].call_args.args[1]
             self.assertEqual(req.kind, command)
             self.assertEqual(req.nat, "existing" if "--nat" in words else "ephemeral")
             if "--region" in words:
@@ -518,7 +518,7 @@ class ExampleInvocations(unittest.TestCase):
                 redirect_stderr(io.StringIO()),
             ):
                 runpy.run_path(str(CLI), run_name="__main__")
-            req = self.effects["capacity_advisor.plan"].call_args.args[1]
+            req = self.effects["pricing.placement"].call_args.args[1]
             self.assertEqual((req.seconds, req.model), (seconds, model))
             self.effects["leases.admit"].assert_not_called()
 

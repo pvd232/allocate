@@ -17,7 +17,7 @@ allocate cpu --standard --duration 30m --plan
 
 Check the project, branch and commit. The preview reads the selected revision and skips the Git bundle. When you see **Ranked zones**, remove `--plan` to build the bundle and start billable compute.
 
-CPU and GPU previews and `allocate spot` show the [regional location](https://cloud.google.com/compute/docs/regions-zones) next to each placement. Miles measure straight-line distance between approximate city centers. Zones in one region share a location. Distance never changes the ranking.
+CPU and GPU previews and `allocate spot` show the [regional location](https://cloud.google.com/compute/docs/regions-zones) next to each placement. Miles measure straight-line distance between approximate city centers. Zones in one region share a location.
 
 The heading names the reference city. On a laptop this is the representative city for the system time zone, which can be far from your actual location. Use `TZ=America/Chicago allocate cpu --plan` to choose a different time zone for a preview. On an Allocate worker the reference is its own region. If either endpoint is unknown, the CLI omits the mileage. JSON includes `distance_origin` and the available `city` and `distance_miles` fields on ranked rows.
 
@@ -36,6 +36,16 @@ ssh gpu
 ```
 
 The SSH shortcut lives on the computer that ran Allocate. To connect from another computer, run `allocate ssh cpu` or `allocate ssh gpu` there. For multiple matching workers, supply the full name shown by `allocate status`.
+
+## How Allocate chooses a CPU
+
+Run `allocate spot cpu` to compare eligible regions. Use `allocate cpu --spot --plan` to see the launch order. Both search US regions by default. Set `gcp.regions` to restrict the search or pass `--region us-west4` to pick one region. The preview groups consecutive zones with identical offers. Use `--json` to see individual zones.
+
+Allocate checks quota, machine availability and networking first. Spot requires at least an hour of forecast availability. Allocate ranks eligible regions by hourly compute price, moving regions above 100 ms to a separate fallback group at the end. Unknown latency carries no penalty. Missing prices sort last within each latency group. If prices are unavailable, capacity advice breaks ties. The displayed rate excludes disks and networking.
+
+Allocate times five short echoes when verifying an SSH shortcut through IAP. Previews use local readings and never launch probes. The latest median per region expires after 24 hours and applies only to the same machine and time zone reference point. Delete `~/.cache/allocate/ssh-rtt-v1` to reset after a network change.
+
+A tilde on an SSH time marks a prediction. Allocate fits a straight line to at least four distinct distances in the same geographic group, within the observed range. The fit must predict held-out regions better than a constant median. A prediction moves a region to fallback only if it exceeds 100 ms by more than the largest held-out error. A direct reading always wins. JSON distinguishes `ssh_rtt_ms` from `estimated_ssh_rtt_ms`.
 
 ## Check your workers
 

@@ -90,7 +90,7 @@ def _point(zone, table):
     return None
 
 
-def _origin(worker):
+def origin(worker):
     try:
         if worker:
             zone = metadata.read("instance/zone")[0].rsplit("/", 1)[-1]
@@ -103,7 +103,7 @@ def _origin(worker):
     return None
 
 
-def _miles(origin, destination):
+def miles(origin, destination):
     """Great-circle distance between two landmarks in statute miles."""
     lat, lon = map(math.radians, origin[1:])
     other, east = map(math.radians, destination[1:])
@@ -118,20 +118,20 @@ def annotate(report, *, worker):
     """Add context to the finished ranking without modifying placement decisions."""
     if not report.get("ranked"):
         return report
-    origin = _origin(worker)
+    start = origin(worker)
     rows = []
     for row in report["ranked"]:
         item = row.copy()
         region = row.get("region") or row.get("zone", "").rsplit("-", 1)[0]
         if place := REGIONS.get(region):
             item["city"] = place[0]
-            if origin:
-                item["distance_miles"] = _miles(origin, place)
+            if start:
+                item["distance_miles"] = miles(start, place)
         rows.append(item)
     result = dict(report, ranked=rows)
-    if origin and any("distance_miles" in row for row in rows):
+    if start and any("distance_miles" in row for row in rows):
         result["distance_origin"] = {
-            "city": origin[0],
+            "city": start[0],
             "source": "worker" if worker else "time_zone",
         }
     return result

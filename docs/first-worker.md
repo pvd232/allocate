@@ -4,12 +4,7 @@ Use a terminal on your Mac or Linux computer. **Steps 1–3 create no VM.** Stop
 
 ## 1. Install the preview
 
-```sh
-uv tool install git+https://github.com/pvd232/allocate.git@a575ff72b573fe0ca9baf297bba83a0daacd897c
-allocate --version
-```
-
-**See `allocate 0.1.0a1`?** Continue. This installs the [reviewed build](https://github.com/pvd232/allocate/commit/a575ff72b573fe0ca9baf297bba83a0daacd897c) directly from GitHub.
+Check `git --version` and `uv --version` before installing. You’ll also need the Google Cloud CLI and SSH to launch a worker.
 
 <details>
 <summary>Missing a command or already have an executable named allocate?</summary>
@@ -21,9 +16,37 @@ allocate --version
 
 </details>
 
+Install the preview from [`main`](https://github.com/pvd232/allocate/tree/main). Run the same command to update an existing installation, even when the version number stays the same.
+
+```sh
+uv tool install --reinstall git+https://github.com/pvd232/allocate.git@main
+allocate --version
+```
+
+**See `allocate 0.1.0a1`?** Continue. The install output shows the Git commit. Several commits can share a preview version.
+
 ## 2. Open your project and sign in
 
 Open a trusted Git project. Allocate sends the committed branch and can run its build scripts.
+
+<details>
+<summary>I want to try a sample project without a GitHub account</summary>
+
+Start outside any Git checkout. If `allocate-sample` already exists, choose a fresh directory name. The sample identity stays in this repository.
+
+```sh
+mkdir allocate-sample && cd allocate-sample &&
+git init -b main &&
+git config user.name "Allocate Example" &&
+git config user.email "example@example.invalid" &&
+printf '%s\n' 'print("Hello from the worker")' > hello.py &&
+git add hello.py &&
+git commit -m "Add a test program"
+```
+
+Keep this terminal in the project directory. You can remove the sample after step 5.
+
+</details>
 
 ```sh
 git status
@@ -54,6 +77,8 @@ Approve sign-in in your browser. On an existing shallow checkout, use `git fetch
 
 <details>
 <summary>The account or project is missing or wrong</summary>
+
+On a machine without a browser, decline the sign-in prompt. Run `gcloud auth login --no-launch-browser` and follow the link on a trusted device. Then retry `allocate init`.
 
 Check `gcloud config list`. To change the active defaults, run [`gcloud auth login`](https://docs.cloud.google.com/sdk/gcloud/reference/auth/login) and `gcloud config set project PROJECT_ID` with your project ID. Check for overrides in `allocate.toml` and `~/.config/allocate/config.toml`.
 
@@ -128,7 +153,7 @@ git commit -m "Configure VIPER recovery" -- viper.toml
 allocate doctor viper
 ```
 
-Confirm the worker has [bucket access](recovery.md#access-and-isolation). Bucket creation alone does not grant it. Repeat step 3 so the plan shows the new commit.
+If the check reports an unverified worker, send the worker identity and [bucket permissions](recovery.md#access-and-isolation) to your administrator. Bucket creation alone does not grant access. Run `allocate doctor viper` in the checkout on the worker before relying on recovery. Repeat step 3 so the plan shows the new commit.
 
 </details>
 
@@ -146,7 +171,9 @@ When you see **CPU worker**, keep the **VM name** (the full `allocate-cpu-…` v
 ssh cpu
 ```
 
-On the VM, run `ls ~/projects` to find your checkout. If the shortcut fails, run `allocate ssh cpu` locally and retry. If you stop here, still follow step 5.
+If the shortcut fails, run `allocate ssh cpu` locally and retry. **Even if SSH fails, follow step 5.**
+
+On the VM, find your checkout with `ls ~/projects`. Open it with `cd ~/projects/NAME`, replacing `NAME` with the directory shown. Run `python3 hello.py` for the sample. You should see `Hello from the worker`. For a project with a synced uv environment, use `.venv/bin/python` to run your own script.
 
 ## 5. Finish on the launching computer
 
@@ -158,7 +185,7 @@ Run `exit` in SSH. In your original terminal, check which CPU you are about to r
 allocate status
 ```
 
-Confirm the **VM name** matches step 4. For multiple CPUs, release the selected worker with `allocate release VM_NAME`.
+Confirm the **VM name** matches step 4. If you have several CPUs, replace `cpu` in the release command with the full VM name from step 4.
 
 ```sh
 allocate release cpu

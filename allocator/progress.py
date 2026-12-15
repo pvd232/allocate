@@ -6,14 +6,15 @@ import subprocess
 import sys
 import tempfile
 import time
-from contextlib import contextmanager, suppress
-from threading import Event, Thread
+from contextlib import contextmanager, nullcontext, suppress
+from threading import Event, Lock, Thread
 
 
 class Reporter:
     def __init__(self, message):
         self.started = self.last = time.monotonic()
         self.current = (message, "")
+        self.terminal = Lock()
         self.shown = ("", "")
         self.stages = None
 
@@ -42,7 +43,12 @@ class Reporter:
 
     def run(self, stop):
         while not stop.wait(1):
-            self.tick(time.monotonic())
+            # A missed tick is obsolete once the user answers the prompt.
+            if self.terminal.acquire(blocking=False):
+                try:
+                    self.tick(time.monotonic())
+                finally:
+                    self.terminal.release()
 
 
 _active = None
@@ -63,6 +69,11 @@ def reporting(message):
         _active = None
         stop.set()
         thread.join()
+
+
+def pause():
+    """Give interactive prompts exclusive use of the terminal."""
+    return _active.terminal if _active else nullcontext()
 
 
 def stage(message, observation=""):

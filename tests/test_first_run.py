@@ -10,7 +10,7 @@ from contextlib import chdir, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from allocator import cli, config, gcp_setup, onboarding
+from allocator import cli, config, gcp_setup, onboarding, progress
 
 
 class FirstRun(unittest.TestCase):
@@ -86,6 +86,24 @@ class FirstRun(unittest.TestCase):
                 self.assertFalse(self.route.call_args.args[1])
                 self.assertFalse(self.user.exists())
                 self.assertFalse((self.repo / "allocate.toml").exists())
+
+    def test_prompts_have_the_terminal_and_release_it_on_return(self):
+        reporter = progress.Reporter("Checking Google Cloud access")
+
+        def answer(prompt):
+            self.assertTrue(reporter.terminal.locked(), prompt)
+            return "n" if prompt.startswith("Sign in") else "invalid-project"
+
+        with (
+            patch.object(progress, "_active", reporter),
+            patch("builtins.input", side_effect=answer) as prompts,
+            patch("subprocess.check_output", return_value="first-lab\nsecond-lab\n"),
+        ):
+            for context in ({}, {"account": "researcher@example.org"}):
+                self.context.return_value = context
+                self.invoke("init", expected=1)
+                self.assertFalse(reporter.terminal.locked())
+            self.assertEqual(prompts.call_count, 2)
 
     def test_reject_ambiguous_project(self):
         """Never silently select a project or relaunch authentication on a bad choice."""

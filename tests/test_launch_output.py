@@ -92,6 +92,18 @@ class SetupOutput(unittest.TestCase):
             self.assertNotIn("private-arg", str(failure.exception))
             self.assertIn("starting", err.getvalue())
 
+    def test_busy_terminal_drops_pending_tick(self):
+        reporter = progress.Reporter("Checking Google Cloud access")
+        stop = Mock()
+        stop.wait.side_effect = [False, True]
+        with patch.object(reporter, "tick") as tick, reporter.terminal:
+            reporter.run(stop)
+            tick.assert_not_called()
+        stop.wait.side_effect = [False, True]
+        with patch.object(reporter, "tick") as tick:
+            reporter.run(stop)
+            tick.assert_called_once()
+
     def test_macos_cleanup_reaps_before_retrying_denied_group_signal(self):
         for denied_signal in (signal.SIGTERM, signal.SIGKILL):
             process = Mock(pid=123)

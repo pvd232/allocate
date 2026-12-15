@@ -7,6 +7,7 @@ import io
 import re
 import shlex
 import sys
+import tomllib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -20,8 +21,10 @@ EXTERNAL_DOC_OPTIONS = frozenset(
     {
         "--cask",
         "--git-protocol",
+        "--no-launch-browser",
         "--no-progress-bar",
         "--python",
+        "--reinstall",
         "--select",
         "--sha256",
         "--unshallow",
@@ -113,6 +116,27 @@ def parse_documented(command):
             ) from None
 
 
+def audit_preview(guide):
+    """Check the installer independently of the CLI under test."""
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
+    repo = project["urls"]["Repository"]
+    expected = ["uv", "tool", "install", "--reinstall", f"git+{repo}.git@main"]
+    commands = [
+        shlex.split(line, comments=True)
+        for block in re.findall(r"(?ms)^```sh[ \t]*\n(.*?)^```[ \t]*$", guide)
+        for line in block.splitlines()
+        if line.lstrip().startswith("uv tool install")
+    ]
+    errors = []
+    if commands != [expected]:
+        errors.append(f"docs/first-worker.md: expected {shlex.join(expected)}")
+    if f"{repo}/commit/" in guide:
+        errors.append("docs/first-worker.md: preview links must follow main")
+    if f"`allocate {project['version']}`" not in guide:
+        errors.append("docs/first-worker.md: expected the current preview version")
+    return errors
+
+
 def audit_text():
     """Scan every Markdown doc, Python docstring and CLI example for name drift."""
     errors = []
@@ -129,6 +153,8 @@ def audit_text():
     ]
     for file in [ROOT / "README.md", *sorted((ROOT / "docs").rglob("*.md"))]:
         content = file.read_text()
+        if file == ROOT / "docs/first-worker.md":
+            errors.extend(audit_preview(content))
         for flag in OPTION_TOKEN.findall(content):
             if flag not in all_options | EXTERNAL_DOC_OPTIONS | {"--check"}:
                 errors.append(f"{file.relative_to(ROOT)}: undocumented option {flag}")

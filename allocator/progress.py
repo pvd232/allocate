@@ -43,8 +43,12 @@ class Reporter:
 
     def run(self, stop):
         while not stop.wait(1):
-            with self.terminal:
-                self.tick(time.monotonic())
+            # A missed tick is obsolete once the user answers the prompt.
+            if self.terminal.acquire(blocking=False):
+                try:
+                    self.tick(time.monotonic())
+                finally:
+                    self.terminal.release()
 
 
 _active = None

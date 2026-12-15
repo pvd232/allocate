@@ -4,7 +4,7 @@ A stale lease can still name a real machine. Before deleting it, Allocate checks
 
 ## What the checker accepts
 
-The request identifies the cloud project, resolved owner and worker name. The lease records the zone and the expected resource IDs. The worker’s owner label and single owner metadata entry must agree with the caller. Repository metadata must match the lease, including the case where both are absent. The workload, lease token and instance identity must also match.
+The request identifies the cloud project, resolved owner and full VM name. The lease records the zone and the expected resource IDs. The worker’s owner label and single owner metadata entry must agree with the caller. Repository metadata must match the lease in presence and value. The workload, lease token and instance identity must also match.
 
 The boot disk must have the expected name and decimal ID. Its nonblank link must match the boot attachment, which must be marked for automatic deletion. An image builder has exactly one extra attachment. That disk must be the named image target, with its own matching ID, the expected link, automatic deletion and a nonboot attachment.
 

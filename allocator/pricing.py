@@ -2,6 +2,7 @@
 
 import csv
 import json
+import math
 import os
 import sys
 import time
@@ -11,7 +12,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.parse import urlencode
 
-from . import progress
+from . import latency, locations, progress
 from .capacity_advisor import (
     CPU_CORES,
     GPU_MACHINE,
@@ -327,6 +328,22 @@ def compare(cloud, kind, region=None, refresh=False, *, machine_type=None):
     else:
         regions = (region,) if region else placement_regions(cloud.settings, kind)
 
+    return placement(cloud, req, regions=regions, refresh=refresh)
+
+
+def placement(cloud, req, *, regions=None, refresh=False):
+    """Share eligible placements and ranking between previews, launches and Spot."""
+    if regions is None:
+        if req.kind == "gpu":
+            return plan(cloud, req)
+        regions = (
+            (req.region,) if req.region else placement_regions(cloud.settings, req.kind)
+        )
+        if len(regions) == 1:
+            report = plan(cloud, req, regions=regions)
+            latency.annotate(report["ranked"])
+            return report
+
     with ThreadPoolExecutor(max_workers=1) as pool:
         needed = (
             {(req.machine, regions[0], model) for model in ("standard", "spot")}
@@ -342,6 +359,8 @@ def compare(cloud, kind, region=None, refresh=False, *, machine_type=None):
                 data["fetched"], UTC
             ).isoformat(timespec="seconds")
             rates = data["prices"][req.machine]
+            if not isinstance(rates, dict):
+                raise TypeError("Invalid compute rates")
         except (
             OSError,
             RuntimeError,
@@ -352,26 +371,66 @@ def compare(cloud, kind, region=None, refresh=False, *, machine_type=None):
         ) as error:
             report["pricing_error"] = str(error)
             rates = {}
-    report["usd_per_hour"] = {r: rates.get(r, {}) for r in regions}
+    report["usd_per_hour"] = {
+        r: {
+            k: v
+            for k, v in (rates[r] if isinstance(rates.get(r), dict) else {}).items()
+            if type(v) in (float, int) and 0 < v < math.inf
+        }
+        for r in regions
+    }
+    if req.kind == "cpu":
+        rows = report.get("ranked", [])
+        latency.annotate(rows)
+        for row in rows:
+            rate = report["usd_per_hour"][row["region"]].get(req.model.lower())
+            if rate is not None:
+                row["compute_usd_per_hour"] = rate
+        # The advisor has already filtered ineligible zones and ordered ties.
+        rows.sort(
+            key=lambda row: (
+                row.get("latency_fallback", False),
+                row.get("compute_usd_per_hour", math.inf),
+            )
+        )
     return report
 
 
 def table(report):
     """Render a Spot comparison ordered by availability and price."""
     fetched = report.get("catalog_fetched_utc", "unavailable")
+    rows = {row["region"]: row for row in report.get("ranked", [])}
+    rates = report["usd_per_hour"]
+    names = {}
+    for region in rates:
+        city = (
+            locations.label(rows.get(region, {}))
+            or locations.REGIONS.get(region, ("",))[0]
+        )
+        names[region] = f"{region}  {city}".rstrip()
+    timings = {r: latency.label(row) for r, row in rows.items()}
+    size = max(map(len, timings.values()), default=0)
+
+    def ssh(value):
+        return f"  {value:>{size}}" if size else ""
+
+    width = max([18, *map(len, names.values())])
     lines = [
-        f"{report['machine']}   Compute only, USD/h   Catalog fetched {fetched}",
-        f"{'Region':18} {'Spot':>8} {'Standard':>9} {'Save':>6}   60m forecast zones (obtainability)",
+        f"{report['machine']}   Compute only, USD/h   Catalog fetched {fetched}"
+        + locations.heading(report),
+        f"{'Region':{width}}{ssh('SSH')} {'Spot':>8} {'Standard':>9} {'Save':>6}   60m forecast zones (obtainability)",
     ]
 
     def money(value):
         return f"{value:.5f}" if value else "-"
 
-    rates = report["usd_per_hour"]
-    for region in sorted(
+    order = sorted(
         rates,
-        key=lambda r: (r in report["excluded"], rates[r].get("spot", float("inf")), r),
-    ):
+        key=lambda r: (r in report["excluded"], rates[r].get("spot", math.inf), r),
+    )
+    if report["machine"] in CPU_CORES:
+        order = [r for r in rows if r in rates] + [r for r in order if r not in rows]
+    for region in order:
         price = rates[region]
         spot, standard = price.get("spot"), price.get("standard")
         savings = f"{1 - spot / standard:.0%}" if spot and standard else "-"
@@ -382,6 +441,6 @@ def table(report):
         )
         detail = zones or report["excluded"].get(region, "No qualifying zones")
         lines.append(
-            f"{region:18} {money(spot):>8} {money(standard):>9} {savings:>6}   {detail}"
+            f"{names[region]:{width}}{ssh(timings.get(region) or '-')} {money(spot):>8} {money(standard):>9} {savings:>6}   {detail}"
         )
     return "\n".join(lines)

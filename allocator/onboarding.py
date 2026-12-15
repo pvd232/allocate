@@ -10,7 +10,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from . import config, gcp_setup, git_access, iap, network, progress, viper_setup, worker
-from .capacity_advisor import placement_regions
+from .capacity_advisor import diagnostic_regions
 from .cloud import ApiError, Cloud
 
 ERRORS = (ValueError, OSError, RuntimeError, subprocess.SubprocessError)
@@ -131,7 +131,7 @@ def _network(cloud, apply):
                     "allocate init --admin --plan",
                 )
             )
-    for region in placement_regions(cloud.settings, "cpu"):
+    for region in diagnostic_regions(cloud.settings):
         try:
             route = network.egress(cloud, region, cloud.settings.nat)
             results.append(

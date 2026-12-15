@@ -167,7 +167,7 @@ class WorkerAccess(unittest.TestCase):
             patch.object(iap, "setup", side_effect=AssertionError),
             patch.dict(
                 launch.__globals__,
-                plan=Mock(side_effect=AssertionError),
+                placement=Mock(side_effect=AssertionError),
                 admit=Mock(side_effect=AssertionError),
             ),
             self.assertRaisesRegex(RuntimeError, "denied"),
@@ -198,7 +198,7 @@ class WorkerAccess(unittest.TestCase):
                 patch("allocator.worker.select_image", return_value=(None, None, None)),
                 patch.dict(
                     launch.__globals__,
-                    plan=Mock(return_value={"ranked": [{"source": "standard"}]}),
+                    placement=Mock(return_value={"ranked": [{"source": "standard"}]}),
                     setup_lease=Mock(side_effect=RuntimeError("admit")),
                 ),
                 redirect_stdout(io.StringIO()),

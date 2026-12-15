@@ -4,7 +4,7 @@ Use a terminal on your Mac or Linux computer. **Steps 1–3 create no VM.** Stop
 
 ## 1. Install the preview
 
-You need Git and [uv](https://docs.astral.sh/uv/getting-started/installation/). Check with `git --version` and `uv --version` before installing. If either is missing, open the instructions below.
+Check `git --version` and `uv --version` before installing. You’ll also need the Google Cloud CLI and SSH to launch a worker.
 
 <details>
 <summary>Missing a command or already have an executable named allocate?</summary>
@@ -16,12 +16,14 @@ You need Git and [uv](https://docs.astral.sh/uv/getting-started/installation/). 
 
 </details>
 
+Install the preview from [`main`](https://github.com/pvd232/allocate/tree/main). Run the same command to update an existing installation, even when the version number stays the same.
+
 ```sh
-uv tool install git+https://github.com/pvd232/allocate.git@d1caa96951a35709dbb0c4ebb4a86df5a78ff5c2
+uv tool install --reinstall git+https://github.com/pvd232/allocate.git@main
 allocate --version
 ```
 
-**See `allocate 0.1.0a1`?** Continue. This installs the [reviewed build](https://github.com/pvd232/allocate/commit/d1caa96951a35709dbb0c4ebb4a86df5a78ff5c2) directly from GitHub.
+**See `allocate 0.1.0a1`?** Continue. The install output shows the Git commit. Several commits can share a preview version.
 
 ## 2. Open your project and sign in
 
@@ -35,8 +37,8 @@ Start outside any Git checkout. If `allocate-sample` already exists, choose a fr
 ```sh
 mkdir allocate-sample && cd allocate-sample &&
 git init -b main &&
-git config --local user.name "Allocate Example" &&
-git config --local user.email "example@example.invalid" &&
+git config user.name "Allocate Example" &&
+git config user.email "example@example.invalid" &&
 printf '%s\n' 'print("Hello from the worker")' > hello.py &&
 git add hello.py &&
 git commit -m "Add a test program"
@@ -75,6 +77,8 @@ Approve sign-in in your browser. On an existing shallow checkout, use `git fetch
 
 <details>
 <summary>The account or project is missing or wrong</summary>
+
+On a machine without a browser, decline the sign-in prompt. Run `gcloud auth login --no-launch-browser` and follow the link on a trusted device. Then retry `allocate init`.
 
 Check `gcloud config list`. To change the active defaults, run [`gcloud auth login`](https://docs.cloud.google.com/sdk/gcloud/reference/auth/login) and `gcloud config set project PROJECT_ID` with your project ID. Check for overrides in `allocate.toml` and `~/.config/allocate/config.toml`.
 
@@ -161,7 +165,7 @@ If the check reports an unverified worker, send the worker identity and [bucket 
 allocate cpu --standard --duration 30m
 ```
 
-When you see **CPU worker**, keep the instance name and deadline. Wait for the SSH shortcut, then connect.
+When you see **CPU worker**, keep the **VM name** (the full `allocate-cpu-…` value) and deadline. Use the SSH shortcut to connect.
 
 ```sh
 ssh cpu
@@ -181,13 +185,13 @@ Run `exit` in SSH. In your original terminal, check which CPU you are about to r
 allocate status
 ```
 
-Confirm the name matches step 4. If you have multiple CPUs, replace `cpu` with the exact instance name.
+Confirm the **VM name** matches step 4. If you have several CPUs, replace `cpu` in the release command with the full VM name from step 4.
 
 ```sh
 allocate release cpu
 allocate status
 ```
 
-**Done** means you saw `Released … and its boot disk.` and the instance disappeared from status. If release stops, the VM can still cost money. Fix the reported issue and retry.
+A successful release prints `Released … and its boot disk.` Confirm `allocate status` lists the remaining VMs. If release stops, the VM can still cost money. Fix the reported issue and retry.
 
 To resume on a fresh worker, see [save and restore](recovery.md).

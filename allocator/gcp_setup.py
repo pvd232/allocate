@@ -9,7 +9,7 @@ import re
 import time
 
 from . import network
-from .capacity_advisor import placement_regions
+from .capacity_advisor import diagnostic_regions
 from .cloud import ApiError
 
 SERVICES = (
@@ -270,7 +270,7 @@ def initialize(cloud, *, apply=False):
         project_url,
         worker_url,
     )
-    regions = placement_regions(cloud.settings, "cpu")
+    regions = diagnostic_regions(cloud.settings)
     for region in dict.fromkeys(("", *regions)):
         check(
             f"quota/{region or 'global'}",

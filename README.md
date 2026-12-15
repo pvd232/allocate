@@ -15,7 +15,11 @@ allocate doctor
 allocate cpu --standard --duration 30m --plan
 ```
 
-Check the project, branch and commit. When you see **Ranked zones**, remove `--plan` to start billable compute.
+Check the project, branch and commit. The preview reads the selected revision and skips the Git bundle. When you see **Ranked zones**, remove `--plan` to build the bundle and start billable compute.
+
+CPU and GPU previews and `allocate spot` show the [regional location](https://cloud.google.com/compute/docs/regions-zones) next to each placement. Miles measure straight-line distance between approximate city centers. Zones in one region share a location.
+
+The heading names the reference city. On a laptop this is the representative city for the system time zone, which can be far from your actual location. Use `TZ=America/Chicago allocate cpu --plan` to choose a different time zone for a preview. On an Allocate worker the reference is its own region. If either endpoint is unknown, the CLI omits the mileage. JSON includes `distance_origin` and the available `city` and `distance_miles` fields on ranked rows.
 
 ```sh
 allocate cpu --standard --duration 30m
@@ -31,7 +35,17 @@ allocate gpu --spot --duration 4h
 ssh gpu
 ```
 
-The SSH shortcut lives on the computer that ran Allocate. To connect from another computer, run `allocate ssh cpu` or `allocate ssh gpu` there. For multiple matching workers, supply the full name shown by `allocate status`.
+The SSH shortcut lives on the computer that ran Allocate. To connect from another computer, run `allocate ssh cpu` or `allocate ssh gpu` there. For multiple matching workers, supply the full `VM_NAME` shown by `allocate status`. The launch receipt labels this identifier **VM name**.
+
+## How Allocate chooses a CPU
+
+Run `allocate spot cpu` to compare eligible regions. Use `allocate cpu --spot --plan` to see the launch order. Both search US regions by default. Set `gcp.regions` to restrict the search or pass `--region us-west4` to pick one region. The preview groups consecutive zones with identical offers. Use `--json` to see individual zones.
+
+Allocate checks quota, machine availability and networking first. Spot requires at least an hour of forecast availability. Allocate ranks eligible regions by hourly compute price, moving regions above 100 ms to a separate fallback group at the end. Unknown latency carries no penalty. Missing prices sort last within each latency group. If prices are unavailable, capacity advice breaks ties. The displayed rate excludes disks and networking.
+
+Allocate times five short echoes when verifying an SSH shortcut through IAP. Previews use local readings and never launch probes. The latest median per region expires after 24 hours and applies only to the same machine and time zone reference point. Delete `~/.cache/allocate/ssh-rtt-v1` to reset after a network change.
+
+A tilde on an SSH time marks a prediction. Allocate fits a straight line to at least four distinct distances in the same geographic group, within the observed range. The fit must predict held-out regions better than a constant median. A prediction moves a region to fallback only if it exceeds 100 ms by more than the largest held-out error. A direct reading always wins. JSON distinguishes `ssh_rtt_ms` from `estimated_ssh_rtt_ms`.
 
 ## Check your workers
 
@@ -44,9 +58,11 @@ allocate help cost
 
 Run `allocate help` for the command list. Every command has examples. For nested commands, try `allocate help image inspect`. See [command output](docs/distribution.md#command-output) for scripting and exit codes.
 
+Preview a six-hour lease with `allocate update VM_NAME --duration 6h --plan`. The `--duration` value sets the total running-time budget across all boots. Choose a duration from the current remaining time through Google's 120-day maximum, with a 30-second minimum. The command updates a stopped VM in place. For a running VM, use `--restart` to stop, update, and restart it. Spot restarts depend on available capacity.
+
 ## What gets copied
 
-- Allocate bundles one committed branch. Local edits and untracked files stay on the launching machine. Use `--branch NAME` to choose another committed branch. A shallow clone needs `git fetch --unshallow`.
+- Allocate bundles one committed branch. Local edits and untracked files stay on the launching machine. Use `--branch BRANCH` to choose another committed branch. A shallow clone needs `git fetch --unshallow`.
 - A local repository can have no remote. For a private repository, clone it where you already have access. The bundle includes the branch history. The worker receives the Git author identity and a credential-free origin when available. Credentials stay off the worker. Set up a separate, appropriately scoped credential if you need remote writes there.
 - `allocate doctor git --push` checks GitHub push permission for the configured account via the GitHub CLI. It sends no commits. GitHub authentication is optional for a local bundle.
 - A committed `pyproject.toml` and `uv.lock` enable locked installation. An exact CPU cache match tries offline installation first. A compatible image synchronizes changed dependencies directly. Automatic selection falls back to Ubuntu if there is no suitable CPU image. The plan explains the choice. Use `allocate image inspect .` for details.
@@ -121,6 +137,7 @@ Run the following from a clean checkout with Python 3.11 or newer, Git, Bash, uv
 
 ```sh
 python3 -B -m unittest discover -s tests
+python3 -B tools/check_cli_nomenclature.py --check
 ruff check allocator tests tools
 pyrefly check allocator tools
 uv build

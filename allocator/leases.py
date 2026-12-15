@@ -12,7 +12,7 @@ import uuid
 from pathlib import Path
 
 from . import capacity_advisor as advisor
-from . import network, progress
+from . import network, pricing, progress
 from .cloud import error_message
 from .ownership import attribute, owner_id, owns
 from .ssh_config import PREFIX, role
@@ -46,7 +46,7 @@ def deadline(vm):
 
 
 def path_for(name, owner):
-    """Return a lease path only for a generated Allocate worker name."""
+    """Resolve a generated Allocate VM name to its lease path."""
     role(name)
     if not re.fullmatch("[0-9a-f]{32}", owner):
         raise ValueError("Invalid lease owner")
@@ -351,7 +351,7 @@ def admit(cloud, req, report, *, check_cancel=None):
             refreshes += 1
             if refreshes > 3:
                 raise RuntimeError("Capacity advice kept expiring before allocation")
-            report = advisor.plan(cloud, req)
+            report = pricing.placement(cloud, req)
             continue
         if queue_seconds:
             print(

@@ -35,7 +35,7 @@ allocate gpu --spot --duration 4h
 ssh gpu
 ```
 
-The SSH shortcut lives on the computer that ran Allocate. To connect from another computer, run `allocate ssh cpu` or `allocate ssh gpu` there. For multiple matching workers, supply `VM_NAME` as shown by `allocate status`. The launch receipt labels it **VM name**, distinct from the numeric **GCP instance ID**.
+The SSH shortcut lives on the computer that ran Allocate. To connect from another computer, run `allocate ssh cpu` or `allocate ssh gpu` there. For multiple matching workers, supply the full `VM_NAME` shown by `allocate status`. The launch receipt labels this identifier **VM name**.
 
 ## How Allocate chooses a CPU
 
@@ -58,7 +58,7 @@ allocate help cost
 
 Run `allocate help` for the command list. Every command has examples. For nested commands, try `allocate help image inspect`. See [command output](docs/distribution.md#command-output) for scripting and exit codes.
 
-To change a lease, preview `allocate update VM_NAME --duration 6h --plan`. The duration is the **new total running-time budget across all boots**, not an addition to the old budget; it must be at least the currently remaining time, and between 30 seconds and Google's 120-day maximum. Updating a stopped VM leaves it stopped. Updating a running VM requires `--restart`, which interrupts running work and may lose Spot capacity.
+Preview a six-hour lease with `allocate update VM_NAME --duration 6h --plan`. The `--duration` value sets the total running-time budget across all boots. Choose a duration from the current remaining time through Google's 120-day maximum, with a 30-second minimum. The command updates a stopped VM in place. For a running VM, use `--restart` to stop, update, and restart it. Spot restarts depend on available capacity.
 
 ## What gets copied
 

@@ -439,8 +439,8 @@ def parse_cli(argv):
         help="Update a worker's cumulative lease runtime",
         description=(
             "Change the total runtime budget across all boots of one worker. "
-            "A running VM requires --restart because Google Cloud can only "
-            "modify scheduling on a stopped VM. Spot capacity may be lost. "
+            "Google Cloud updates scheduling on stopped VMs. Use --restart to "
+            "stop, update, and restart a running VM. Spot restarts depend on capacity. "
             "Run on the launch computer."
         ),
     )
@@ -449,12 +449,12 @@ def parse_cli(argv):
         "--duration",
         type=update_duration,
         required=True,
-        help="New cumulative lease budget, 30s–120d; cannot be below time remaining",
+        help="Total running-time budget, 30s–120d, starting at the current remaining time",
     )
     p.add_argument(
         "--plan",
         action="store_true",
-        help="Preview without stopping or changing the VM",
+        help="Preview the proposed lease schedule",
     )
     p.add_argument(
         "--restart",

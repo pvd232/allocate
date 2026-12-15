@@ -137,7 +137,7 @@ def _worker(target, vm):
 
 
 def _finish(rows, as_json):
-    """Keep successful rows even when another worker could not be reported."""
+    """Report successful rows and identify failures for individual workers."""
     errors = [(label, row["error"]) for label, row in rows if "error" in row]
     if as_json:
         print(json.dumps([row for _, row in rows], allow_nan=False))
@@ -256,7 +256,9 @@ def select(cloud, short, name=None, *, rows=None, missing_ok=False):
             raise RuntimeError(
                 f"Multiple VMs named {name}. Check the zones in allocate status."
             )
-        raise RuntimeError(f"Multiple {short} VMs. Use {nomenclature.VM_NAME} from allocate status.")
+        raise RuntimeError(
+            f"Multiple {short} VMs. Use {nomenclature.VM_NAME} from allocate status."
+        )
     if not rows and name and not missing_ok:
         raise RuntimeError(f"No matching {short} VM named {name}.")
     return rows[0] if rows else None
@@ -512,7 +514,7 @@ def runtime_schedule(current, budget):
 
 
 def consumed_runtime(vm, record, *, now=None):
-    """Count recorded boots plus this boot, without counting a stopped boot twice."""
+    """Sum completed boots and the current boot once each."""
     now = int(time.time()) if now is None else now
     runs = record.get("runs", {})
     if not isinstance(runs, dict):
@@ -618,7 +620,7 @@ def update_runtime(cloud, target, seconds, *, plan=False, restart=False):
                 raise RuntimeError("The stop exhausted the requested runtime budget.")
         else:
             # Reconcile a provider-stopped boot before changing its schedule.
-            # This records the boot and paused_boot, so start() never deducts it twice.
+            # Record the boot and paused_boot before start() applies the revised budget.
             save_stop(record, vm)
         prior = vm["scheduling"]
         old_schedule = int(prior["maxRunDuration"]["seconds"])
@@ -716,7 +718,7 @@ def local_name():
 
 
 def save_one(cloud, vm, *, dry_run=False):
-    """Contact an exact running instance without changing the user's SSH aliases."""
+    """Contact an exact running instance while preserving the user's SSH aliases."""
     from .preempt import save_here
 
     name = vm["name"]

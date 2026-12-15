@@ -83,6 +83,7 @@ class ExampleInvocations(unittest.TestCase):
             handler = getattr(lifecycle, name)
             stub("lifecycle." + name).side_effect = handler
         stub("lifecycle.local", {})
+        stub("lifecycle.update_runtime")
         stub(
             "lifecycle.inventory",
             [
@@ -340,6 +341,17 @@ class ExampleInvocations(unittest.TestCase):
                 targets,
                 *([seconds] if command == "cost" else []),
                 **({"as_json": True} if "--json" in words else {}),
+            )
+        elif command == "update":
+            self.effects["lifecycle.update_runtime"].assert_called_once_with(
+                self.cloud,
+                words[1],
+                int(words[words.index("--duration") + 1][:-1])
+                * {"s": 1, "m": 60, "h": 3600, "d": 86400}[
+                    words[words.index("--duration") + 1][-1]
+                ],
+                plan="--plan" in words,
+                restart="--restart" in words,
             )
         elif command in ("start", "stop", "release"):
             self.effects["lifecycle.manage"].assert_called_once_with(

@@ -3,7 +3,7 @@
 import json
 from datetime import datetime
 
-from . import latency, lifecycle
+from . import latency, lifecycle, nomenclature
 
 
 def show_selection(selection, *, indent=7, limit=None):
@@ -50,7 +50,7 @@ def emit(kind, lease, direct, *, as_json=False):
             field("Cleanup", "external")
 
     print(f"\n{kind.upper()} worker")
-    field("Instance", lease["name"])
+    field(nomenclature.VM_NAME_LABEL, lease["name"])
     field("GCP project", lease["project"])
     field("Zone", lease["zone"])
     field("Machine", lease["machine"] + (" · NVIDIA L4" if kind == "gpu" else ""))
@@ -74,7 +74,7 @@ def emit(kind, lease, direct, *, as_json=False):
         field("Spot notice", f"{lease['preemption_notice_seconds']}s")
     if lease.get("build_source"):
         field("Build source", lease["build_source"])
-    field("Instance ID", lease["id"])
+    field(nomenclature.GCP_INSTANCE_ID_LABEL, lease["id"])
     field("Boot disk ID", lease["disk_id"])
     field("Lease ID", lease["lease"])
 
@@ -124,4 +124,8 @@ def emit(kind, lease, direct, *, as_json=False):
 
     print("\nNetwork")
     show_network(lease["network"])
+    print("\nManagement")
+    field("Status", f"allocate status {lease['name']}")
+    field("Save preview", f"allocate save {lease['name']} --plan")
+    field("Release", f"allocate release {lease['name']}")
     print(f"\nDirect SSH\n{direct}\n", flush=True)

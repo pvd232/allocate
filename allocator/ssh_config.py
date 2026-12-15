@@ -23,7 +23,7 @@ def role(name):
     for short, prefix in PREFIX.items():
         if re.fullmatch(rf"{prefix}-[0-9]+-[0-9]+", name):
             return short
-    raise ValueError("Use cpu, gpu or a full Allocate VM name.")
+    raise ValueError("Use cpu, gpu or VM_NAME from allocate status.")
 
 
 def markers(short):
@@ -84,7 +84,7 @@ def update(config, block, short, *, project, account, released=None):
 def alias(vm, instance_id, *, short, project, account, zone):
     """Build an IAP alias only after gcloud has verified the worker host key."""
     if role(vm) != short or not re.fullmatch(r"[0-9]+", instance_id or ""):
-        raise ValueError(f"Unexpected {short} instance name or ID.")
+        raise ValueError(f"Unexpected {short} VM name or GCP instance ID.")
     if (
         not re.fullmatch(r"[a-z0-9-]+", project or "")
         or not re.fullmatch(r"[a-zA-Z0-9@_.%+-]+", account or "")

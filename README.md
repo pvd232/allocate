@@ -35,7 +35,7 @@ allocate gpu --spot --duration 4h
 ssh gpu
 ```
 
-The SSH shortcut lives on the computer that ran Allocate. To connect from another computer, run `allocate ssh cpu` or `allocate ssh gpu` there. For multiple matching workers, supply the full name shown by `allocate status`.
+The SSH shortcut lives on the computer that ran Allocate. To connect from another computer, run `allocate ssh cpu` or `allocate ssh gpu` there. For multiple matching workers, supply `VM_NAME` as shown by `allocate status`. The launch receipt labels it **VM name**, distinct from the numeric **GCP instance ID**.
 
 ## How Allocate chooses a CPU
 
@@ -58,9 +58,11 @@ allocate help cost
 
 Run `allocate help` for the command list. Every command has examples. For nested commands, try `allocate help image inspect`. See [command output](docs/distribution.md#command-output) for scripting and exit codes.
 
+To change a lease, preview `allocate update VM_NAME --duration 6h --plan`. The duration is the **new total running-time budget across all boots**, not an addition to the old budget; it must be at least the currently remaining time, and between 30 seconds and Google's 120-day maximum. Updating a stopped VM leaves it stopped. Updating a running VM requires `--restart`, which interrupts running work and may lose Spot capacity.
+
 ## What gets copied
 
-- Allocate bundles one committed branch. Local edits and untracked files stay on the launching machine. Use `--branch NAME` to choose another committed branch. A shallow clone needs `git fetch --unshallow`.
+- Allocate bundles one committed branch. Local edits and untracked files stay on the launching machine. Use `--branch BRANCH` to choose another committed branch. A shallow clone needs `git fetch --unshallow`.
 - A local repository can have no remote. For a private repository, clone it where you already have access. The bundle includes the branch history. The worker receives the Git author identity and a credential-free origin when available. Credentials stay off the worker. Set up a separate, appropriately scoped credential if you need remote writes there.
 - `allocate doctor git --push` checks GitHub push permission for the configured account via the GitHub CLI. It sends no commits. GitHub authentication is optional for a local bundle.
 - A committed `pyproject.toml` and `uv.lock` enable locked installation. An exact CPU cache match tries offline installation first. A compatible image synchronizes changed dependencies directly. Automatic selection falls back to Ubuntu if there is no suitable CPU image. The plan explains the choice. Use `allocate image inspect .` for details.
@@ -135,6 +137,7 @@ Run the following from a clean checkout with Python 3.11 or newer, Git, Bash, uv
 
 ```sh
 python3 -B -m unittest discover -s tests
+python3 -B tools/check_cli_nomenclature.py --check
 ruff check allocator tests tools
 pyrefly check allocator tools
 uv build

@@ -19,6 +19,8 @@ From your own Git checkout, run `allocate doctor`. The [quick start](../README.m
 
 Use `--plan` where the command offers a preview. A preview can read Google Cloud and local project state. It leaves cloud resources unchanged. For example, `allocate save cpu --plan` reports what a running worker would save without uploading a snapshot.
 
+Run `python3 -B tools/check_cli_nomenclature.py --check` to check CLI argument names, examples and documentation against the parser without cloud access.
+
 The default output is for people. Commands with `--json` write a single JSON value to standard output. Progress goes to standard error. Check the exit status before using a result.
 
 | Exit code | Meaning |

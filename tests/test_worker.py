@@ -474,6 +474,7 @@ class Workers(unittest.TestCase):
                 machine=None,
                 project=None,
                 image="auto",
+                tunnel=None,
                 plan=True,
                 json=as_json,
             )

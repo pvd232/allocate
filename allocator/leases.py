@@ -72,6 +72,7 @@ def insert_body(
     service_account,
     owner,
     repository_id=None,
+    tunnel_label=None,
     queue_seconds=0,
 ):
     """Build a bounded private VM with an auto-deleted boot disk."""
@@ -116,6 +117,8 @@ def insert_body(
         ],
         "scheduling": scheduling,
     }
+    if tunnel_label:
+        body["labels"]["allocate-tunnel"] = tunnel_label
     if repository_id:
         body["metadata"]["items"].append(
             {"key": "allocate-repository", "value": repository_id}
@@ -314,6 +317,7 @@ def admit(cloud, req, report, *, check_cancel=None):
         "build_source": req.build_source,
         "nat": req.nat,
     }
+    tunnel_label = report.get("tunnel_label")
     for field in ("code_project", "branch", "revision", "repository_id"):
         if field in report:
             record[field] = report[field]
@@ -381,6 +385,7 @@ def admit(cloud, req, report, *, check_cancel=None):
             service_account=cloud.service_account,
             owner=record["owner"],
             repository_id=record.get("repository_id"),
+            tunnel_label=tunnel_label,
             queue_seconds=queue_seconds,
         )
         progress.stage(f"Creating {req.kind.upper()} in {zone}")

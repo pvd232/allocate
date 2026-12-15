@@ -23,6 +23,7 @@ OPTION_METAVARS = {
     "--project": "PROJECT",
     "--region": "REGION",
     "--restore": SAVE_ID,
+    "--tunnel": "SECRET",
 }
 
 # The same positional identifier must appear under every supported command.
@@ -70,6 +71,7 @@ PLACEHOLDERS = {
     "PROJECT": ".",
     "PROJECT_OR_IMAGE_NAME": ".",
     "BRANCH": "main",
+    "SECRET": "research-tunnel",
     "REGION": "us-west4",
     "TARGET": "cpu",
 }

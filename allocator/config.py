@@ -1,8 +1,8 @@
-"""Resolve Allocate settings locally. Importing this module performs no I/O.
+"""Resolve Allocate settings locally at command dispatch.
 
 Use [gcp], [network], [github], [environment], [cpu] and [gpu] tables in
 ~/.config/allocate/config.toml or the selected repository's allocate.toml.
-Settings are merged field by field. A worker keeps its own Google identity.
+Settings merge field by field. Set [tunnel] in the user file. A worker keeps its own Google identity.
 """
 
 import json
@@ -28,6 +28,9 @@ class Settings:
     cpu: dict = field(default_factory=dict)
     gpu: dict = field(default_factory=dict)
     github_account: str | None = None
+    tunnel_project: str | None = None
+    tunnel_secret: str | None = None
+    tunnel_version: str = "latest"
     # Retain the result of the same discovery pass when init considers saving it.
     project_override: bool = field(default=False, repr=False, compare=False)
 
@@ -36,7 +39,10 @@ class Settings:
             value = getattr(self, key)
             if key in ("project", "account", "service_account") and value == "":
                 continue
-            if key == "github_account" and value is None:
+            if (
+                key in ("github_account", "tunnel_project", "tunnel_secret")
+                and value is None
+            ):
                 continue
             _validate(key, value, pattern)
         if not isinstance(self.regions, tuple):
@@ -55,6 +61,20 @@ class Settings:
                 "service_account",
                 f"allocate-worker@{self.project}.iam.gserviceaccount.com",
             )
+
+    def tunnel_resource(self, secret):
+        """Resolve a launch request to a Secret Manager version name."""
+        if secret is None:
+            return None
+        name = self.tunnel_secret if secret is True else secret
+        if name is None:
+            raise ValueError(
+                "Supply --tunnel SECRET or set tunnel.secret in ~/.config/allocate/config.toml"
+            )
+        _validate("tunnel.secret", name, _RULES["tunnel_secret"])
+        project = self.tunnel_project or self.project
+        _validate("tunnel.project", project, _RULES["project"])
+        return f"projects/{project}/secrets/{name}/versions/{self.tunnel_version}"
 
 
 class ContextError(ValueError):
@@ -94,8 +114,12 @@ def _context():
 
 _NAME = r"[a-z][a-z0-9-]{0,61}[a-z0-9]|[a-z]"
 _REGION = r"[a-z]+-[a-z]+[0-9]+"
+_PROJECT = r"[a-z][a-z0-9-]{4,28}[a-z0-9]"
 _RULES = {
-    "project": r"[a-z][a-z0-9-]{4,28}[a-z0-9]",
+    "project": _PROJECT,
+    "tunnel_project": _PROJECT,
+    "tunnel_secret": r"[a-zA-Z0-9_-]{1,255}",
+    "tunnel_version": r"[1-9][0-9]{0,18}|[A-Za-z][A-Za-z0-9_-]{0,62}",
     "account": r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+",
     "service_account": r"[a-z0-9-]+@(?:[a-z0-9-]+\.)+gserviceaccount\.com",
     "github_account": r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9])?",
@@ -135,12 +159,13 @@ _SECTIONS = {
     "gcp": ("project", "account", "service_account", "workflow_region", "regions"),
     "network": ("nat",),
     "github": ("account",),
+    "tunnel": ("project", "secret", "version"),
     "environment": ("image",),
 }
 _IDENTITY = ("project", "account", "service_account")
 
 
-def _read(path):
+def _read(path, *, user=False):
     """Read the supported TOML sections into the fields used by Settings."""
     try:
         with path.open("rb") as stream:
@@ -155,6 +180,8 @@ def _read(path):
             raise ValueError(
                 f"Expected a supported settings table for {section} in {path}"
             )
+        if section == "tunnel" and not user:
+            raise ValueError("Set [tunnel] in ~/.config/allocate/config.toml")
         if section in ("cpu", "gpu"):
             _options(section, table)
             values[section] = table
@@ -162,7 +189,7 @@ def _read(path):
         for name, value in table.items():
             if name not in _SECTIONS[section]:
                 raise ValueError(f"Unknown setting {section}.{name} in {path}")
-            key = "github_account" if section == "github" else name
+            key = f"{section}_{name}" if section in ("github", "tunnel") else name
             if key == "regions":
                 if not isinstance(value, list) or not value:
                     raise ValueError("Expected a nonempty gcp.regions list")
@@ -177,7 +204,7 @@ def _read(path):
 
 def resolve(*, gcp_project=None, repository=None, discover=True) -> Settings:
     """Resolve CLI, repository, user and gcloud settings in descending priority."""
-    values = _read(Path.home() / ".config/allocate/config.toml")
+    values = _read(Path.home() / ".config/allocate/config.toml", user=True)
     worker = values.get("service_account")
     if repository is not None:
         local = _read(Path(repository) / "allocate.toml")

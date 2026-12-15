@@ -141,12 +141,24 @@ class Images(unittest.TestCase):
                 args = self.parse("update", str(repo), "--branch", "main", "--plan")
                 images.run(cloud, args)
                 build.assert_called_once_with(
-                    cloud, "demo", UPDATED, revision, "europe-west4", preview=True
+                    cloud,
+                    "demo",
+                    UPDATED,
+                    revision,
+                    "europe-west4",
+                    preview=True,
+                    with_tunnel=False,
                 )
                 args = self.parse("build", str(repo), "--region", "us-central1")
                 images.run(cloud, args)
                 build.assert_called_with(
-                    cloud, "demo", UPDATED, revision, "us-central1", preview=False
+                    cloud,
+                    "demo",
+                    UPDATED,
+                    revision,
+                    "us-central1",
+                    preview=False,
+                    with_tunnel=False,
                 )
             result = project.selection(
                 client(old, base={"id": "44"}), "demo", UPDATED, revision, repo

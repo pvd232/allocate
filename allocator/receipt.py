@@ -70,6 +70,8 @@ def emit(kind, lease, direct, *, as_json=False):
             )
         if saved := lease.get("restore"):
             field("Restored", saved_work(saved))
+    if lease.get("tunnel") == "ready":
+        field("Tunnel", "Desktop Commander · ready")
     if lease.get("preemption_notice_seconds"):
         field("Spot notice", f"{lease['preemption_notice_seconds']}s")
     if lease.get("build_source"):

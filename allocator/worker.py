@@ -1,11 +1,13 @@
 """Pin Git inputs locally, choose an image and reconstruct the checkout over IAP."""
 
+import hashlib
 import re
 import shlex
 import subprocess
 import tarfile
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlencode
 
 from . import config, progress, project
 from .environment import viper_bucket
@@ -168,7 +170,28 @@ def prepare(value, branch, directory, *, bundle=True):
     )
 
 
-def select_image(cloud, kind, choice, source=None):
+def tunnel_label(resource):
+    """Keep rotations of one secret on the same worker."""
+    return hashlib.sha256(resource.split("/versions/")[0].encode()).hexdigest()[:32]
+
+
+def check_tunnel(cloud, label, name=None):
+    """Check the project for a competing worker before admission and activation."""
+    params = {"filter": f'labels.allocate-tunnel = "{label}"'}
+    while True:
+        page = cloud.call("/aggregated/instances?" + urlencode(params))
+        for zone in page.get("items", {}).values():
+            for vm in zone.get("instances", []):
+                if vm["name"] != name and vm["labels"].get("allocate-tunnel") == label:
+                    raise ValueError(
+                        f"Tunnel secret reserved by {vm['name']}. Choose a separate tunnel ID and secret."
+                    )
+        if not page.get("nextPageToken"):
+            return
+        params["pageToken"] = page["nextPageToken"]
+
+
+def select_image(cloud, kind, choice, source=None, *, with_tunnel=False):
     """Return the boot URL, seed revision and compatibility evidence for a launch."""
     for prefix in (
         "https://www.googleapis.com/compute/v1/",
@@ -221,6 +244,7 @@ def select_image(cloud, kind, choice, source=None):
                     source.revision,
                     source.bundle.parent / "source",
                     choice,
+                    with_tunnel=with_tunnel,
                 )
         if details is None:
             details = {
@@ -231,6 +255,18 @@ def select_image(cloud, kind, choice, source=None):
                 "match": "fallback",
                 "reason": "Missing or unsupported project image inputs.",
             }
+        if (
+            choice == "auto"
+            and details["match"] == "fallback"
+            and details.get("expected")
+            and source.recovery is None
+        ):
+            details = dict(
+                details,
+                image=details["expected"],
+                match="build",
+                reason="Create and verify a CPU cache. Temporary VMs, disks and stored images incur charges. Use --image ubuntu to skip.",
+            )
         image = details["link"]
     elif choice == "auto":
         return None, "", None
@@ -278,6 +314,7 @@ _MODULES = (
     "recovery",
     "restore",
     "ssh_config",
+    "tunnel",
     "viper_setup",
     "worker",
 )
@@ -285,7 +322,12 @@ _MODULES = (
 
 def tools():
     """Return the installed runtime resources, relative to the worker root."""
-    scripts = (*project.RECIPE, "sync_environment.sh", "worker.sh")
+    scripts = (
+        *project.RECIPE,
+        *project.TUNNEL_RECIPE,
+        "sync_environment.sh",
+        "worker.sh",
+    )
     return sorted(
         [
             *(f"allocator/{name}.py" for name in _MODULES),
@@ -314,7 +356,7 @@ def package(directory, source=None):
     return output
 
 
-def install(host, archive, source, *, cloud, seed, match, verbose=False):
+def install(host, archive, source, *, cloud, seed, match, verbose=False, tunnel=None):
     """Install the payload via IAP using the VM's attached identity for nested work."""
     vm, ssh, flags = host
     args = [config.render_for_worker(cloud.settings), vm["model"], str(int(seed))]
@@ -338,6 +380,10 @@ def install(host, archive, source, *, cloud, seed, match, verbose=False):
     progress.stage(
         "Installing worker tools and project" if source else "Installing worker tools"
     )
+    if tunnel:
+        command += " && /usr/bin/python3 -IB allocator/tunnel.py setup " + shlex.quote(
+            tunnel
+        )
     with archive.open("rb") as stream:
         return progress.run_setup(
             [*ssh, "--command=" + command, *flags],

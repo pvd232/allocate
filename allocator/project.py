@@ -5,6 +5,7 @@ import io
 import json
 import re
 import subprocess
+import sys
 import tarfile
 import time
 import tomllib
@@ -29,6 +30,11 @@ RECOVERY_PERMISSIONS = (
 DEBIAN = "projects/debian-cloud/global/images/family/debian-12"
 MANIFESTS = ("pyproject.toml", "uv.lock", ".python-version")
 RECIPE = ("build_image.sh", "claim_image.sh", "install_uv.sh", "check_image.sh")
+TUNNEL_RECIPE = (
+    "check_tunnel.sh",
+    "tunnel_tools.py",
+    "desktop-commander.package-lock.json",
+)
 SLUG = r"[a-z][a-z0-9-]{0,27}"
 IMAGE_NAME = re.compile(rf"(?P<family>allocate-(?P<slug>{SLUG})-cpu)-[0-9a-f]{{16}}")
 
@@ -137,7 +143,7 @@ def payload(files):
 
 
 @contextmanager
-def machine(cloud, region, *, base=None, image=None):
+def machine(cloud, region, *, base=None, image=None, nat=None):
     """Release each temporary builder or verifier even if SSH or setup fails."""
     req = Request(
         "cpu",
@@ -147,7 +153,7 @@ def machine(cloud, region, *, base=None, image=None):
         image=DEBIAN if base else image,
         build_source=base,
         test_image=image is not None,
-        nat=cloud.settings.nat,
+        nat=nat or cloud.settings.nat,
     )
     vm = admit(cloud, req, plan(cloud, req))
     try:
@@ -214,6 +220,7 @@ def run_remote(host, files, script):
     subprocess.run(
         [*ssh, "--command=" + command, *flags],
         input=payload(files),
+        stdout=sys.stderr,
         check=True,
         timeout=1200,
     )
@@ -231,9 +238,9 @@ def operation(cloud, url, body):
         raise RuntimeError(error_message(result["error"]))
 
 
-def create(cloud, region, base, files, name, family):
+def create(cloud, region, base, files, name, family, *, nat=None):
     """Publish the verified source disk as an image pending a fresh boot check."""
-    with machine(cloud, region, base=base["selfLink"]) as host:
+    with machine(cloud, region, base=base["selfLink"], nat=nat) as host:
         vm = host[0]
         run_remote(host, files, "build_image.sh")
         disk = cloud.call(f"/zones/{vm['zone']}/disks/{vm['name']}-target")
@@ -298,7 +305,18 @@ def selected(cloud, slug, *, name=None):
     return None
 
 
-def image_spec(cloud, slug, manifests):
+def tunnel_files(files):
+    """Wrap the ordinary seed check for a CPU image with cached tunnel tools."""
+    extra = {path: (SCRIPTS / path).read_bytes() for path in TUNNEL_RECIPE}
+    return {
+        **files,
+        "check_python.sh": files["check_image.sh"],
+        "check_image.sh": extra.pop("check_tunnel.sh"),
+        **extra,
+    }
+
+
+def image_spec(cloud, slug, manifests, *, with_tunnel=False):
     """Read only the ordered, immutable inputs used to create a CPU image."""
     family = _family(slug)
     try:
@@ -306,6 +324,8 @@ def image_spec(cloud, slug, manifests):
     except KeyError as error:
         raise ValueError(f"Missing committed image input {error.args[0]}") from None
     files.update({path: (SCRIPTS / path).read_bytes() for path in RECIPE})
+    if with_tunnel:
+        files = tunnel_files(files)
     base = cloud.call("https://compute.googleapis.com/compute/v1/" + IMAGES["cpu"])
     return f"{family}-{digest(base, files)}", base, files
 
@@ -317,7 +337,14 @@ def digest(base, files):
 
 def runtime_key(base, files):
     """Identify images whose base, interpreter and build recipe match."""
-    return digest(base, {k: files[k] for k in (".python-version", *RECIPE)})
+    return digest(
+        base,
+        {
+            k: v
+            for k, v in files.items()
+            if k == ".python-version" or k not in MANIFESTS
+        },
+    )
 
 
 def inventory(cloud):
@@ -359,7 +386,9 @@ def history(repo, revision):
         return
 
 
-def resolve(cloud, slug, manifests, revision, repo=None, choice="auto"):
+def resolve(
+    cloud, slug, manifests, revision, repo=None, choice="auto", *, with_tunnel=False
+):
     """Return the best verified image, its expected name, seed inputs and reason."""
     name, base, files = image_spec(cloud, slug, manifests)
     family = _family(slug)
@@ -370,20 +399,33 @@ def resolve(cloud, slug, manifests, revision, repo=None, choice="auto"):
         and i["labels"].get("verified") == "yes"
         and choice in ("auto", slug, i["name"])
     }
+    variants = [(name, files)]
+    if with_tunnel or choice in candidates:
+        cached = tunnel_files(files)
+        variants.insert(0, (f"{family}-{digest(base, cached)}", cached))
+    if with_tunnel and choice == "auto":
+        variants = variants[:1]
+        name, files = variants[0]
     if not candidates:
         return None, name, None, f"No verified CPU image available for {slug}."
-    if name in candidates:
-        return candidates[name], name, manifests, "Runtime and dependency files match."
-    runtime = runtime_key(base, files)
+    for expected, _ in variants:
+        if expected in candidates:
+            return (
+                candidates[expected],
+                expected,
+                manifests,
+                "Runtime and dependency files match.",
+            )
+    runtimes = {runtime_key(base, inputs): inputs for _, inputs in variants}
     compatible = "Ubuntu, Python and build recipe match. Launch syncs the current lock and fetches missing packages."
     for image in candidates.values():
-        if image["labels"].get("runtime") == runtime:
+        if inputs := runtimes.get(image["labels"].get("runtime")):
             commit = image["labels"].get("revision", "")
             if re.fullmatch("[0-9a-f]{40}", commit):
                 old = next(history(repo, commit), None)
                 if (
                     old
-                    and image["name"] == f"{family}-{digest(base, {**files, **old})}"
+                    and image["name"] == f"{family}-{digest(base, {**inputs, **old})}"
                 ):
                     return image, name, old, compatible
             return image, name, None, compatible
@@ -438,9 +480,13 @@ def changes(old, new):
     return lines
 
 
-def selection(cloud, slug, files, revision, repo=None, choice="auto"):
+def selection(
+    cloud, slug, files, revision, repo=None, choice="auto", *, with_tunnel=False
+):
     """Report the selected boot image and pin the requested checkout on fallback."""
-    image, expected, old, reason = resolve(cloud, slug, files, revision, repo, choice)
+    image, expected, old, reason = resolve(
+        cloud, slug, files, revision, repo, choice, with_tunnel=with_tunnel
+    )
     details = {
         "project": slug,
         "revision": revision,
@@ -461,10 +507,20 @@ def selection(cloud, slug, files, revision, repo=None, choice="auto"):
     )
 
 
-def build(cloud, slug, manifests, revision, region, *, preview=False):
+def build(
+    cloud,
+    slug,
+    manifests,
+    revision,
+    region,
+    *,
+    preview=False,
+    with_tunnel=False,
+    nat=None,
+):
     """Create or reuse a CPU image and mark it verified after a clean offline boot."""
     progress.stage("Checking for a matching CPU image")
-    name, base, files = image_spec(cloud, slug, manifests)
+    name, base, files = image_spec(cloud, slug, manifests, with_tunnel=with_tunnel)
     family = _family(slug)
     path = "/global/images/" + name
     image = cloud.call(path, missing=True)
@@ -472,7 +528,7 @@ def build(cloud, slug, manifests, revision, region, *, preview=False):
         if preview:
             print(f"Build and verify {name}")
             return
-        create(cloud, region, base, files, name, family)
+        create(cloud, region, base, files, name, family, nat=nat)
         image = cloud.call(path)
     if not matches(image, family) or image.get("name") != name:
         raise RuntimeError(f"Unexpected image {name}")
@@ -491,7 +547,7 @@ def build(cloud, slug, manifests, revision, region, *, preview=False):
         print(f"{action} {name}")
         return
     if not verified:
-        with machine(cloud, region, image=image["selfLink"]) as host:
+        with machine(cloud, region, image=image["selfLink"], nat=nat) as host:
             run_remote(host, files, "check_image.sh")
     if not verified or not complete:
         operation(
@@ -501,6 +557,7 @@ def build(cloud, slug, manifests, revision, region, *, preview=False):
                 "labels": {
                     **labels,
                     "verified": "yes",
+                    **({"tunnel": "yes"} if with_tunnel else {}),
                     "runtime": runtime,
                     "revision": revision,
                 },

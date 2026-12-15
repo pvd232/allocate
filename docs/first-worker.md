@@ -4,12 +4,7 @@ Use a terminal on your Mac or Linux computer. **Steps 1–3 create no VM.** Stop
 
 ## 1. Install the preview
 
-```sh
-uv tool install git+https://github.com/pvd232/allocate.git@a575ff72b573fe0ca9baf297bba83a0daacd897c
-allocate --version
-```
-
-**See `allocate 0.1.0a1`?** Continue. This installs the [reviewed build](https://github.com/pvd232/allocate/commit/a575ff72b573fe0ca9baf297bba83a0daacd897c) directly from GitHub.
+You need Git and [uv](https://docs.astral.sh/uv/getting-started/installation/). Check with `git --version` and `uv --version` before installing. If either is missing, open the instructions below.
 
 <details>
 <summary>Missing a command or already have an executable named allocate?</summary>
@@ -21,9 +16,35 @@ allocate --version
 
 </details>
 
+```sh
+uv tool install git+https://github.com/pvd232/allocate.git@aadca02de9a07e122337053cf53aa39dcf45e982
+allocate --version
+```
+
+**See `allocate 0.1.0a1`?** Continue. This installs the [reviewed build](https://github.com/pvd232/allocate/commit/aadca02de9a07e122337053cf53aa39dcf45e982) directly from GitHub.
+
 ## 2. Open your project and sign in
 
 Open a trusted Git project. Allocate sends the committed branch and can run its build scripts.
+
+<details>
+<summary>I want to try a sample project without a GitHub account</summary>
+
+Start outside any Git checkout. If `allocate-sample` already exists, choose a fresh directory name. The sample identity stays in this repository.
+
+```sh
+mkdir allocate-sample && cd allocate-sample &&
+git init -b main &&
+git config --local user.name "Allocate Example" &&
+git config --local user.email "example@example.invalid" &&
+printf '%s\n' 'print("Hello from the worker")' > hello.py &&
+git add hello.py &&
+git commit -m "Add a test program"
+```
+
+Keep this terminal in the project directory. You can remove the sample after step 5.
+
+</details>
 
 ```sh
 git status
@@ -128,7 +149,7 @@ git commit -m "Configure VIPER recovery" -- viper.toml
 allocate doctor viper
 ```
 
-Confirm the worker has [bucket access](recovery.md#access-and-isolation). Bucket creation alone does not grant it. Repeat step 3 so the plan shows the new commit.
+If the check reports an unverified worker, send the worker identity and [bucket permissions](recovery.md#access-and-isolation) to your administrator. Bucket creation alone does not grant access. Run `allocate doctor viper` in the checkout on the worker before relying on recovery. Repeat step 3 so the plan shows the new commit.
 
 </details>
 
@@ -146,7 +167,9 @@ When you see **CPU worker**, keep the instance name and deadline. Wait for the S
 ssh cpu
 ```
 
-On the VM, run `ls ~/projects` to find your checkout. If the shortcut fails, run `allocate ssh cpu` locally and retry. If you stop here, still follow step 5.
+If the shortcut fails, run `allocate ssh cpu` locally and retry. **Even if SSH fails, follow step 5.**
+
+On the VM, find your checkout with `ls ~/projects`. Open it with `cd ~/projects/NAME`, replacing `NAME` with the directory shown. Run `python3 hello.py` for the sample. You should see `Hello from the worker`. For a project with a synced uv environment, use `.venv/bin/python` to run your own script.
 
 ## 5. Finish on the launching computer
 

@@ -86,18 +86,35 @@ _SUMMARY = (
 )
 
 
+def _signal_setup_group(process, signum):
+    """Let macOS reap exited group members before retrying a denied signal."""
+    deadline = time.monotonic() + 1
+    while True:
+        try:
+            os.killpg(process.pid, signum)
+            return
+        except ProcessLookupError:
+            return
+        except PermissionError:
+            # Darwin can return EPERM while the group contains only zombies.
+            if sys.platform != "darwin":
+                raise
+            process.poll()
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)
+
+
 def _stop_setup(process, isolated):
     # Give the installation script time to run its EXIT trap before rollback.
     if isolated:
-        with suppress(ProcessLookupError):
-            os.killpg(process.pid, signal.SIGTERM)
+        _signal_setup_group(process, signal.SIGTERM)
     else:
         process.terminate()
     with suppress(subprocess.TimeoutExpired):
         process.wait(timeout=5)
     if isolated:
-        with suppress(ProcessLookupError):
-            os.killpg(process.pid, signal.SIGKILL)
+        _signal_setup_group(process, signal.SIGKILL)
     elif process.returncode is None:
         process.kill()
     process.wait()

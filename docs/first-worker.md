@@ -17,11 +17,11 @@ You need Git and [uv](https://docs.astral.sh/uv/getting-started/installation/). 
 </details>
 
 ```sh
-uv tool install git+https://github.com/pvd232/allocate.git@aadca02de9a07e122337053cf53aa39dcf45e982
+uv tool install git+https://github.com/pvd232/allocate.git@d1caa96951a35709dbb0c4ebb4a86df5a78ff5c2
 allocate --version
 ```
 
-**See `allocate 0.1.0a1`?** Continue. This installs the [reviewed build](https://github.com/pvd232/allocate/commit/aadca02de9a07e122337053cf53aa39dcf45e982) directly from GitHub.
+**See `allocate 0.1.0a1`?** Continue. This installs the [reviewed build](https://github.com/pvd232/allocate/commit/d1caa96951a35709dbb0c4ebb4a86df5a78ff5c2) directly from GitHub.
 
 ## 2. Open your project and sign in
 

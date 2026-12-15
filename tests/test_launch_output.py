@@ -93,7 +93,10 @@ class SetupOutput(unittest.TestCase):
             self.assertIn("starting", err.getvalue())
 
     def test_phase_file_uses_launch_clock_and_stops_after_setup(self):
-        reporter = progress.Reporter("Allocating")
+        # Keep simulated ticks exactly representable at whole-second boundaries.
+        start = 100.0
+        with patch.object(progress.time, "monotonic", return_value=start):
+            reporter = progress.Reporter("Allocating")
         spawn = subprocess.Popen
         with (
             tempfile.TemporaryDirectory() as tmp,
@@ -103,17 +106,17 @@ class SetupOutput(unittest.TestCase):
             path.write_text("Waiting for SSH\tattempt 1/12\n")
 
             def install(*args, **kwargs):
-                reporter.tick(reporter.started + 35)
+                reporter.tick(start + 35)
                 return spawn(*args, **kwargs)
 
-            reporter.tick(reporter.started + 10)
+            reporter.tick(start + 10)
             with (
                 patch.object(progress, "_active", reporter),
                 patch.object(subprocess, "Popen", install),
             ):
                 progress.run_setup(["true"], stages=path)
                 progress.stage("Verifying SSH")
-                reporter.tick(reporter.started + 45)
+                reporter.tick(start + 45)
             self.assertEqual(
                 err.getvalue().splitlines(),
                 [

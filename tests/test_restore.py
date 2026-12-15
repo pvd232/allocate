@@ -85,7 +85,7 @@ class Discovery(WorkerCase):
         return patch.object(restore.subprocess, "run", side_effect=self.download)
 
     def test_project_quota(self):
-        """Charge just the selected project read to the caller's quota project."""
+        """Scope project metadata and permission reads to the selected project."""
         with patch.object(Cloud, "refresh"):
             client = Cloud(self.cloud)
         client.token = "test"
@@ -96,6 +96,16 @@ class Discovery(WorkerCase):
             self.assertEqual(project.project_number(client), "13")
             request = send.call_args.args[0]
             self.assertEqual(request.get_header("X-goog-user-project"), client.project)
+            probe = request.full_url + ":testIamPermissions"
+            client.call(probe, "POST", {"permissions": ["compute.instances.get"]})
+            self.assertEqual(
+                send.call_args.args[0].get_header("X-goog-user-project"), client.project
+            )
+            for url in (request.full_url + ":setIamPolicy", probe + "-other"):
+                client.call(url, "POST", {})
+                self.assertIsNone(
+                    send.call_args.args[0].get_header("X-goog-user-project")
+                )
             for url in (
                 request.full_url + "-other",
                 request.full_url + "/other",
@@ -106,8 +116,11 @@ class Discovery(WorkerCase):
                     send.call_args.args[0].get_header("X-goog-user-project")
                 )
             client.account = client.service_account
-            client.call(request.full_url)
-            self.assertIsNone(send.call_args.args[0].get_header("X-goog-user-project"))
+            for url, method in ((request.full_url, "GET"), (probe, "POST")):
+                client.call(url, method)
+                self.assertIsNone(
+                    send.call_args.args[0].get_header("X-goog-user-project")
+                )
 
     def test_reject_foreign_bucket(self):
         """A valid account still needs a private bucket belonging to this project."""

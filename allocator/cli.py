@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -24,6 +25,7 @@ from allocator import (
     iap,
     images,
     lifecycle,
+    locations,
     network,
     onboarding,
     progress,
@@ -94,10 +96,15 @@ def show_plan(report):
     if report.get("dirty"):
         print("Local changes excluded · using the selected commit as the base.")
     if report["ranked"]:
-        print("\nRanked zones")
+        print("\nRanked zones" + locations.heading(report))
     else:
         print("\nNo eligible zones.")
-    for i, row in enumerate(report["ranked"], 1):
+    rows = report["ranked"]
+    width = max((len(r["zone"]) for r in rows), default=0)
+    names = [f"{r['zone']:<{width}}  {locations.label(r)}".rstrip() for r in rows]
+    column = max(map(len, names), default=0)
+    columns = shutil.get_terminal_size(fallback=(120, 24)).columns
+    for i, (name, row) in enumerate(zip(names, rows, strict=True), 1):
         details = []
         if row["obtainability"] is not None:
             details.append(f"{row['obtainability']:.0%} obtainability")
@@ -108,7 +115,12 @@ def show_plan(report):
         if row["source"].startswith("Flex advice"):
             details.append("Flex forecast unavailable")
         details.append(network.summary(row["network"]))
-        print(f"  {i:>2}  {row['zone']:<23} " + "  ·  ".join(details))
+        prefix = f"  {i:>2}  {name:<{column}}"
+        summary = "  ·  ".join(details)
+        if len(prefix) + 5 + len(summary) > columns:
+            print(f"{prefix.rstrip()}\n      {summary}")
+        else:
+            print(f"{prefix}  ·  {summary}")
     if report["excluded"]:
         print("\nExcluded regions")
         for region, reason in report["excluded"].items():
@@ -616,6 +628,7 @@ def dispatch(cli, args):
         from allocator.pricing import compare, table
 
         report = compare(cloud, args.resource, args.region, args.refresh)
+        report = locations.annotate(report, worker=bool(lifecycle.local_name()))
         print(json.dumps(report, indent=2) if args.json else table(report))
         if "pricing_error" in report:
             sys.exit("Price lookup failed. " + report["pricing_error"])
@@ -650,7 +663,7 @@ def launch(args, cloud, directory):
 
     def inputs():
         source = (
-            worker.prepare(args.project, args.branch, directory)
+            worker.prepare(args.project, args.branch, directory, bundle=not args.plan)
             if args.project
             else None
         )
@@ -706,6 +719,7 @@ def launch(args, cloud, directory):
         details["preemption_notice_seconds"] = NOTICE_SECONDS
     report.update(details)
     if args.plan:
+        report = locations.annotate(report, worker=bool(lifecycle.local_name()))
         if args.json:
             print(json.dumps(report, indent=2))
         else:

@@ -15,7 +15,11 @@ allocate doctor
 allocate cpu --standard --duration 30m --plan
 ```
 
-Check the project, branch and commit. When you see **Ranked zones**, remove `--plan` to start billable compute.
+Check the project, branch and commit. The preview reads the selected revision and skips the Git bundle. When you see **Ranked zones**, remove `--plan` to build the bundle and start billable compute.
+
+CPU and GPU previews and `allocate spot` show the [regional location](https://cloud.google.com/compute/docs/regions-zones) next to each placement. Miles measure straight-line distance between approximate city centers. Zones in one region share a location. Distance never changes the ranking.
+
+The heading names the reference city. On a laptop this is the representative city for the system time zone, which can be far from your actual location. Use `TZ=America/Chicago allocate cpu --plan` to choose a different time zone for a preview. On an Allocate worker the reference is its own region. If either endpoint is unknown, the CLI omits the mileage. JSON includes `distance_origin` and the available `city` and `distance_miles` fields on ranked rows.
 
 ```sh
 allocate cpu --standard --duration 30m

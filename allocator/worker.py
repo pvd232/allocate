@@ -90,7 +90,7 @@ def _config(repo, key):
 def prepare(value, branch, directory, *, bundle=True):
     """Freeze one branch without copying local edits, credentials or Git config.
 
-    Image inspection consumes the same pinned manifests with bundle=False.
+    Previews and image inspection read pinned manifests without a transfer bundle.
     """
     path = checkout(value)
     local = isinstance(path, Path)
@@ -152,7 +152,7 @@ def prepare(value, branch, directory, *, bundle=True):
         key: git("show", f"{ref}:{key}") for key in project.MANIFESTS if key in paths
     }
     if bundle:
-        git("bundle", "create", str(archive.resolve()), ref)
+        git("bundle", "create", "--quiet", str(archive.resolve()), ref)
     identity = path if local else repo
     return Source(
         name,
@@ -263,6 +263,7 @@ _MODULES = (
     "images",
     "leases",
     "lifecycle",
+    "locations",
     "metadata",
     "network",
     "onboarding",

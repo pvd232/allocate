@@ -11,7 +11,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.parse import urlencode
 
-from . import progress
+from . import locations, progress
 from .capacity_advisor import (
     CPU_CORES,
     GPU_MACHINE,
@@ -359,15 +359,19 @@ def compare(cloud, kind, region=None, refresh=False, *, machine_type=None):
 def table(report):
     """Render a Spot comparison ordered by availability and price."""
     fetched = report.get("catalog_fetched_utc", "unavailable")
+    places = {row["region"]: locations.label(row) for row in report.get("ranked", [])}
+    rates = report["usd_per_hour"]
+    names = {region: f"{region}  {places.get(region, '')}".rstrip() for region in rates}
+    width = max([18, *map(len, names.values())])
     lines = [
-        f"{report['machine']}   Compute only, USD/h   Catalog fetched {fetched}",
-        f"{'Region':18} {'Spot':>8} {'Standard':>9} {'Save':>6}   60m forecast zones (obtainability)",
+        f"{report['machine']}   Compute only, USD/h   Catalog fetched {fetched}"
+        + locations.heading(report),
+        f"{'Region':{width}} {'Spot':>8} {'Standard':>9} {'Save':>6}   60m forecast zones (obtainability)",
     ]
 
     def money(value):
         return f"{value:.5f}" if value else "-"
 
-    rates = report["usd_per_hour"]
     for region in sorted(
         rates,
         key=lambda r: (r in report["excluded"], rates[r].get("spot", float("inf")), r),
@@ -382,6 +386,6 @@ def table(report):
         )
         detail = zones or report["excluded"].get(region, "No qualifying zones")
         lines.append(
-            f"{region:18} {money(spot):>8} {money(standard):>9} {savings:>6}   {detail}"
+            f"{names[region]:{width}} {money(spot):>8} {money(standard):>9} {savings:>6}   {detail}"
         )
     return "\n".join(lines)

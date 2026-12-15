@@ -295,6 +295,9 @@ class ExampleInvocations(unittest.TestCase):
             else:
                 prepare.assert_called_once()
                 self.assertEqual(
+                    prepare.call_args.kwargs["bundle"], "--plan" not in words
+                )
+                self.assertEqual(
                     prepare.call_args.args[:2],
                     (
                         "." if "." in words else str(REPO),

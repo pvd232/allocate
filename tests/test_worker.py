@@ -161,6 +161,15 @@ class WorkerCase(unittest.TestCase):
 
 
 class GitWorker(WorkerCase):
+    def test_preview_reads_the_commit_without_writing_a_bundle(self):
+        (self.repo / "file").write_text("edited")
+        source = worker.prepare(self.repo, "main", self.root, bundle=False)
+        self.assertEqual(source.revision, self.revision)
+        self.assertEqual(source.bucket, "original-bucket")
+        self.assertTrue(source.dirty)
+        self.assertFalse(source.bundle.exists())
+        self.assertEqual(git(self.root / "source", "show", "HEAD:file"), "committed")
+
     def test_dirty_local_checkout_only_sends_committed_branch(self):
         git(
             self.repo, "remote", "add", "origin", "https://token@host.invalid/user/demo"

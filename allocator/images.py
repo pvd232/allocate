@@ -27,7 +27,6 @@ def parser(group, *, region_name):
     for sub in (inspect, build):
         sub.add_argument(
             "project",
-            metavar="PROJECT",
             help="Git checkout name, path or repository URL",
         )
         sub.add_argument("--branch", help="Use a committed branch")
@@ -44,7 +43,7 @@ def parser(group, *, region_name):
         "Preview older verified CPU images",
     )
     delete = command("delete", "Preview removal by exact CPU image name")
-    delete.add_argument("name", metavar="NAME")
+    delete.add_argument("name", help="Exact managed CPU image name")
     for sub in (prune, delete):
         sub.add_argument(
             "--apply", action="store_true", help="Permanently delete the listed images"

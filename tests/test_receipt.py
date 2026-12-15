@@ -51,6 +51,9 @@ class ReceiptTests(unittest.TestCase):
             with self.subTest(kind=kind):
                 text = self.render(kind)
                 self.assertIn(f"{kind.upper()} worker", text)
+                self.assertRegex(text, r"VM name\s+worker")
+                self.assertRegex(text, r"GCP instance ID\s+1")
+                self.assertIn("allocate release worker", text)
                 self.assertEqual("NVIDIA L4" in text, kind == "gpu")
                 self.assertIn("Placement 1 · allocated", text)
                 self.assertIn("Queue limit     00:00:00", text)

@@ -4,6 +4,8 @@ import argparse
 import shutil
 from textwrap import fill
 
+from . import nomenclature
+
 # Keep the command separate from the explanation so it can be copied on its own.
 EXAMPLES = {
     "": [
@@ -47,7 +49,7 @@ EXAMPLES = {
         ("cpu --bare", "Skip the checkout even inside a repository"),
         ("cpu --restore", "Resume the latest compatible save on a new CPU"),
         (
-            "cpu . --restore SAVE_ID --plan",
+            f"cpu . --restore {nomenclature.SAVE_ID} --plan",
             "Preview a specific save from allocate restore --list",
         ),
         ("cpu --plan", "Preview placement and the CPU image choice"),
@@ -113,14 +115,17 @@ EXAMPLES = {
     "status": [
         ("status", "List VMs, zones and local leases"),
         ("status cpu", "List CPU workers only"),
-        ("status VM_NAME", "Look up a specific VM by full name"),
+        (f"status {nomenclature.VM_NAME}", "Look up a specific VM by full name"),
         ("status --json", "Read the worker inventory as JSON"),
     ],
     "time": [
         ("time", "Check remaining runtime on all workers"),
         ("time gpu", "Check the GPU deadline or paused budget"),
         ("time cpu gpu", "Compare both runtime limits"),
-        ("time VM_NAME --json", "Read one worker’s remaining time as JSON"),
+        (
+            f"time {nomenclature.VM_NAME} --json",
+            "Read one worker’s remaining time as JSON",
+        ),
     ],
     "cost": [
         ("cost", "Show costs for each current session"),
@@ -128,13 +133,13 @@ EXAMPLES = {
         ("cost gpu --duration 30m", "Look back up to 30 minutes"),
         ("cost cpu gpu --duration 2h", "Compare workers over the same window"),
         ("cost --duration 1d", "Look back a day across restarts"),
-        ("cost VM_NAME", "Use a full name from allocate status"),
+        (f"cost {nomenclature.VM_NAME}", "Use a full name from allocate status"),
         ("cost gpu --duration 2h --json", "Read two hours of GPU costs as JSON"),
     ],
     "ssh": [
         ("ssh gpu", "Refresh the alias before running ssh gpu"),
         ("ssh cpu", "Repair this computer’s CPU shortcut"),
-        ("ssh gpu VM_NAME", "Choose one GPU from allocate status"),
+        (f"ssh gpu {nomenclature.VM_NAME}", "Choose one GPU from allocate status"),
     ],
     "save": [
         ("save", "Save this worker or all running workers from the launch computer"),
@@ -147,28 +152,49 @@ EXAMPLES = {
         ("restore --list", "Find save IDs for this branch"),
         ("restore --plan", "Check the latest compatible save"),
         ("restore", "Resume work in this checkout"),
-        ("restore SAVE_ID", "Choose a save from allocate restore --list"),
+        (
+            f"restore {nomenclature.SAVE_ID}",
+            "Choose a save from allocate restore --list",
+        ),
         ("restore --list --json", "Read save IDs and revisions as JSON"),
         (
             "restore --gcp-project research-lab --plan",
             "Check a save in another project",
         ),
         ("cpu --restore", "Resume on a new CPU and keep this checkout unchanged"),
-        ("gpu --restore SAVE_ID --duration 4h", "Use a specific save on a new GPU"),
+        (
+            f"gpu --restore {nomenclature.SAVE_ID} --duration 4h",
+            "Use a specific save on a new GPU",
+        ),
     ],
     "stop": [
         ("stop gpu", "Pause the GPU and retain its disks"),
-        ("stop VM_NAME", "Choose one VM from allocate status"),
+        (f"stop {nomenclature.VM_NAME}", "Choose one VM from allocate status"),
     ],
     "start": [
         ("start gpu", "Resume the GPU with its remaining time"),
-        ("start VM_NAME", "Restart a specific stopped worker"),
+        (f"start {nomenclature.VM_NAME}", "Restart a specific stopped worker"),
+    ],
+    "update": [
+        ("update gpu --duration 6h --plan", "Preview a six-hour total lease"),
+        (
+            "update gpu --duration 6h --restart",
+            "Stop and restart to apply to a running GPU",
+        ),
+        ("update cpu --duration 2h", "Change an already stopped CPU lease"),
+        (
+            f"update {nomenclature.VM_NAME} --duration 3h --plan",
+            "Target the exact VM name from status",
+        ),
     ],
     "release": [
         ("save gpu --plan", "Preview the save before release"),
         ("release gpu", "Save, then delete the GPU and boot disk"),
-        ("release VM_NAME", "Release one worker by full name"),
-        ("release VM_NAME --no-save", "Delete without saving local work"),
+        (f"release {nomenclature.VM_NAME}", "Release one worker by full name"),
+        (
+            f"release {nomenclature.VM_NAME} --no-save",
+            "Delete without saving local work",
+        ),
     ],
     "image": [
         ("image", "List managed CPU images"),
@@ -186,7 +212,7 @@ EXAMPLES = {
         ("image inspect . --branch main", "Compare against committed main"),
         ("image inspect . --json", "Read the image choice for this checkout as JSON"),
         (
-            "image inspect IMAGE_NAME --json",
+            f"image inspect {nomenclature.IMAGE_NAME} --json",
             "Get metadata by name from allocate image list",
         ),
     ],
@@ -196,8 +222,14 @@ EXAMPLES = {
         ("image update . --branch main", "Refresh the cache for main"),
     ],
     "image delete": [
-        ("image delete IMAGE_NAME", "Preview removal by exact image name"),
-        ("image delete IMAGE_NAME --apply", "Permanently delete the named image"),
+        (
+            f"image delete {nomenclature.IMAGE_NAME}",
+            "Preview removal by exact image name",
+        ),
+        (
+            f"image delete {nomenclature.IMAGE_NAME} --apply",
+            "Permanently delete the named image",
+        ),
     ],
     "image prune": [
         ("image prune", "Preview older verified images"),
@@ -230,6 +262,19 @@ EXAMPLES = {
 
 
 class AllocateParser(argparse.ArgumentParser):
+    """Require canonical metavariables on every parser and nested command."""
+
+    def add_argument(self, *names, **kwargs):
+        expected = nomenclature.argument_metavar(self.prog, names)
+        if expected is not None:
+            actual = kwargs.pop("metavar", expected)
+            if actual != expected:
+                raise ValueError(
+                    f"{self.prog} {names!r}: metavar {actual!r} must be {expected!r}"
+                )
+            kwargs["metavar"] = expected
+        return super().add_argument(*names, **kwargs)
+
     """Argparse also uses this class for nested commands."""
 
     def format_help(self):

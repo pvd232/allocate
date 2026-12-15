@@ -31,6 +31,7 @@ source-include = [
     "docs/**",
     "tests/**",
     "tools/check_install.py",
+    "tools/check_cli_nomenclature.py",
     "tools/check_release.py",
     "tools/release_cases.py",
     "lean/*.lean",

@@ -6,7 +6,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
-from . import progress
+from . import locations, progress
 from .cloud import ApiError
 from .network import egress
 
@@ -15,7 +15,10 @@ GPU_MACHINE = "g2-standard-4"
 ADVICE_TTL = 120
 MIN_SPOT_SECONDS = 3600
 _DEFAULT_REGIONS = {
-    "cpu": ("us-east4",),
+    "cpu": (
+        "us-east4",
+        *(r for r in locations.REGIONS if r.startswith("us-") and r != "us-east4"),
+    ),
     "gpu": (
         "asia-east1",
         "asia-east2",
@@ -24,6 +27,11 @@ _DEFAULT_REGIONS = {
         "asia-northeast3",
     ),
 }
+
+
+def diagnostic_regions(settings):
+    """Check an initial region during setup. Placement evaluates all alternatives."""
+    return settings.regions or _DEFAULT_REGIONS["cpu"][:1]
 
 
 def placement_regions(settings, kind):
@@ -247,7 +255,7 @@ def plan(cloud, req, *, regions=None):
     global_quotas = {r["metric"]: r for r in cloud.call("")["quotas"]}
     choices = []
     excluded = {}
-    with ThreadPoolExecutor(max_workers=5) as pool:
+    with ThreadPoolExecutor(max_workers=9 if req.kind == "cpu" else 5) as pool:
         tasks = {
             r: pool.submit(regional, cloud, req, r, global_quotas) for r in regions
         }

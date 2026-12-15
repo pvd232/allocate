@@ -10,7 +10,7 @@ import sys
 import time
 import uuid
 
-from . import leases, network, progress
+from . import leases, network, nomenclature, progress
 from .cloud import Cloud, error_message
 from .leases import deadline, timestamp
 from .ownership import owner_id, owns
@@ -18,7 +18,7 @@ from .project import connection, ssh_route
 from .ssh_config import PREFIX as WORKLOAD
 from .ssh_config import role, sync
 
-ERRORS = (RuntimeError, ValueError, OSError, subprocess.SubprocessError)
+ERRORS = (RuntimeError, ValueError, TypeError, OSError, subprocess.SubprocessError)
 
 
 def inventory(cloud):
@@ -231,7 +231,7 @@ def status(cloud, targets, *, as_json=False):
     rows = _runtime(cloud, targets, as_json=as_json, show_local=True)
     if rows and not as_json:
         print(
-            "TARGET  STATE        MODEL       TIME LEFT  ZONE                   LOCAL  VM"
+            f"TARGET  STATE        MODEL       TIME LEFT  ZONE                   LOCAL  {nomenclature.VM_NAME}"
         )
         for _, row in rows:
             local_lease = "—" if "local" not in row else "yes" if row["local"] else "no"
@@ -256,9 +256,7 @@ def select(cloud, short, name=None, *, rows=None, missing_ok=False):
             raise RuntimeError(
                 f"Multiple VMs named {name}. Check the zones in allocate status."
             )
-        raise RuntimeError(
-            f"Multiple {short} VMs. Use a full VM name from allocate status."
-        )
+        raise RuntimeError(f"Multiple {short} VMs. Use {nomenclature.VM_NAME} from allocate status.")
     if not rows and name and not missing_ok:
         raise RuntimeError(f"No matching {short} VM named {name}.")
     return rows[0] if rows else None
@@ -496,6 +494,157 @@ def save_stop(rec, vm):
     return budget
 
 
+def runtime_schedule(current, budget):
+    """Preserve the provider's lifecycle and termination policy when rebudgeting."""
+    scheduling = {
+        k: current[k]
+        for k in (
+            "provisioningModel",
+            "instanceTerminationAction",
+            "onHostMaintenance",
+            "automaticRestart",
+            "preemptionNoticeDuration",
+        )
+        if k in current
+    }
+    scheduling["maxRunDuration"] = {"seconds": str(budget)}
+    return scheduling
+
+
+def consumed_runtime(vm, record, *, now=None):
+    """Count recorded boots plus this boot, without counting a stopped boot twice."""
+    now = int(time.time()) if now is None else now
+    runs = record.get("runs", {})
+    if not isinstance(runs, dict):
+        raise TypeError("Invalid recorded VM runtime history.")
+    total = 0
+    for boot, stopped in runs.items():
+        if not str(boot).isdecimal() or type(stopped) is not int or stopped < int(boot):
+            raise RuntimeError("Invalid recorded VM runtime history.")
+        total += stopped - int(boot)
+    if vm.get("lastStartTimestamp"):
+        boot = timestamp(vm["lastStartTimestamp"])
+        if str(boot) not in runs:
+            if vm["status"] == "RUNNING":
+                end = now
+            elif vm["status"] == "TERMINATED" and vm.get("lastStopTimestamp"):
+                end = timestamp(vm["lastStopTimestamp"])
+            else:
+                raise RuntimeError("Cannot establish current VM runtime.")
+            if not boot <= end <= now:
+                raise RuntimeError("Invalid current VM runtime.")
+            total += end - boot
+    return total
+
+
+def update_runtime(cloud, target, seconds, *, plan=False, restart=False):
+    """Rebudget one lease; require explicit permission to interrupt a live VM."""
+    if type(seconds) is not int or not 30 <= seconds <= 120 * 86400:
+        raise ValueError("Choose a total runtime from 30s to 120d.")
+    if target in WORKLOAD:
+        vm = select(cloud, target)
+        if not vm:
+            raise RuntimeError(f"No {target} VM found. Check allocate status.")
+    else:
+        vm = select(cloud, role(target), target)
+        if not vm:
+            raise RuntimeError("No VM found. Check allocate status.")
+    name = vm["name"]
+    path = leases.path_for(name, owner_id(cloud))
+    if not path.is_file():
+        raise RuntimeError(
+            f"No local lease for {name}. Use the account, project and computer that launched it."
+        )
+    with path.with_suffix(".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        record = local(cloud, vm)
+        if not record:
+            raise RuntimeError("No matching local lease. Check the VM identity.")
+        if record.get("build_source"):
+            raise RuntimeError("Cannot change an image builder's runtime.")
+        vm = checked(cloud, record)
+        if vm["status"] not in ("RUNNING", "TERMINATED"):
+            raise RuntimeError(f"{name} is {vm['status']}. Check allocate status.")
+        old_remaining = remaining(vm, record)
+        if type(old_remaining) is not int:
+            raise RuntimeError("Cannot verify remaining time from the VM and lease.")
+        used = consumed_runtime(vm, record)
+        if type(record.get("seconds")) is not int or record["seconds"] < used:
+            raise RuntimeError("Unverifiable original VM runtime budget.")
+        # Provider time is authoritative; tolerate only seconds of timestamp skew.
+        if abs(record["seconds"] - used - old_remaining) > 30:
+            raise RuntimeError(
+                "VM runtime differs from the lease. Reconcile before updating."
+            )
+        if seconds < old_remaining:
+            raise ValueError(
+                f"New total duration {clock(seconds)} is below the current "
+                f"remaining-time floor {clock(old_remaining)}."
+            )
+        new_remaining = seconds - used
+        if new_remaining < 30:
+            raise ValueError(
+                "New duration leaves less than the provider's 30s minimum."
+            )
+        if seconds == record["seconds"]:
+            print(f"{name} already has total runtime {clock(seconds)}.")
+            return
+        if plan:
+            print(
+                f"{name}: total {clock(record['seconds'])} -> {clock(seconds)}; "
+                f"remaining {clock(old_remaining)} -> {clock(new_remaining)}. "
+                + (
+                    "Requires VM stop and restart."
+                    if vm["status"] == "RUNNING"
+                    else "VM stays stopped."
+                )
+            )
+            return
+        was_running = vm["status"] == "RUNNING"
+        if was_running:
+            if not restart:
+                raise RuntimeError(
+                    f"{name} is running. Updating requires stopping running processes and "
+                    "restarting the VM; Spot capacity might be lost. Preview with "
+                    f"allocate update {name} --duration {seconds}s --plan "
+                    "and explicitly use --restart to proceed."
+                )
+            # Stop with the existing verified operation, preserving the disk.
+            stop(cloud, record, vm)
+            vm = checked(cloud, record)
+            used = consumed_runtime(vm, record)
+            new_remaining = seconds - used
+            if new_remaining < 30:
+                raise RuntimeError("The stop exhausted the requested runtime budget.")
+        else:
+            # Reconcile a provider-stopped boot before changing its schedule.
+            # This records the boot and paused_boot, so start() never deducts it twice.
+            save_stop(record, vm)
+        prior = vm["scheduling"]
+        old_schedule = int(prior["maxRunDuration"]["seconds"])
+        if new_remaining != old_schedule:
+            vm = change(
+                cloud, record, "setScheduling", runtime_schedule(prior, new_remaining)
+            )
+        if (
+            vm["status"] != "TERMINATED"
+            or int(vm["scheduling"]["maxRunDuration"]["seconds"]) != new_remaining
+        ):
+            raise RuntimeError("Cannot confirm updated provider runtime.")
+        record.update(
+            seconds=seconds,
+            remaining=new_remaining,
+            status="stopped",
+            deadline=None,
+        )
+        leases.save(record)
+        print(
+            f"{name}: lease total {clock(seconds)}, {clock(new_remaining)} remaining."
+        )
+        if was_running and restart:
+            start(cloud, record, vm)
+
+
 def stop(cloud, rec, vm):
     """Pause a worker and clear its matching alias while retaining the disk."""
     name = rec["name"]
@@ -524,19 +673,7 @@ def start(cloud, rec, vm):
         if budget > int(prior["maxRunDuration"]["seconds"]):
             raise RuntimeError("Lease duration changed. Check the VM schedule.")
         if budget != int(prior["maxRunDuration"]["seconds"]):
-            schedule = {
-                k: prior[k]
-                for k in (
-                    "provisioningModel",
-                    "instanceTerminationAction",
-                    "onHostMaintenance",
-                    "automaticRestart",
-                    "preemptionNoticeDuration",
-                )
-                if k in prior
-            }
-            schedule["maxRunDuration"] = {"seconds": str(budget)}
-            vm = change(cloud, rec, "setScheduling", schedule)
+            vm = change(cloud, rec, "setScheduling", runtime_schedule(prior, budget))
         if (
             vm["status"] != "TERMINATED"
             or int(vm["scheduling"]["maxRunDuration"]["seconds"]) != budget
@@ -569,7 +706,7 @@ def start(cloud, rec, vm):
 
 
 def local_name():
-    """Return this host’s generated Allocate name when running on a worker."""
+    """Return the full VM name of this host when running on an Allocate worker."""
     name = socket.gethostname().split(".")[0]
     try:
         role(name)

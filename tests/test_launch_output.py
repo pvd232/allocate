@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 from allocator import progress
 
@@ -91,6 +91,56 @@ class SetupOutput(unittest.TestCase):
             self.assertEqual(stop.call_args_list[0].args[1], signal.SIGTERM)
             self.assertNotIn("private-arg", str(failure.exception))
             self.assertIn("starting", err.getvalue())
+
+    def test_macos_cleanup_reaps_before_retrying_denied_group_signal(self):
+        for denied_signal in (signal.SIGTERM, signal.SIGKILL):
+            process = Mock(pid=123)
+            denied = PermissionError("group has only exited members")
+            responses = [denied, None, None]
+            expected = [signal.SIGTERM, signal.SIGTERM, signal.SIGKILL]
+            if denied_signal == signal.SIGKILL:
+                responses = [None, denied, ProcessLookupError()]
+                expected = [signal.SIGTERM, signal.SIGKILL, signal.SIGKILL]
+            with (
+                self.subTest(signal=denied_signal),
+                patch.object(progress.sys, "platform", "darwin"),
+                patch.object(os, "killpg", side_effect=responses) as stop,
+                patch.object(progress.time, "sleep"),
+            ):
+                progress._stop_setup(process, True)
+            process.poll.assert_called_once_with()
+            self.assertEqual(stop.call_args_list, [call(123, sig) for sig in expected])
+            self.assertEqual(process.wait.call_args_list, [call(timeout=5), call()])
+
+    def test_macos_cleanup_preserves_persistent_permission_failure(self):
+        process = Mock(pid=123)
+        denied = PermissionError("live process remains inaccessible")
+        with (
+            patch.object(progress.sys, "platform", "darwin"),
+            patch.object(os, "killpg", side_effect=denied) as stop,
+            patch.object(progress.time, "monotonic", side_effect=[0, 0.5, 1]),
+            patch.object(progress.time, "sleep"),
+            self.assertRaises(PermissionError) as failure,
+        ):
+            progress._stop_setup(process, True)
+        self.assertIs(failure.exception, denied)
+        self.assertEqual(stop.call_count, 2)
+        process.wait.assert_not_called()
+
+    def test_other_platform_cleanup_preserves_permission_failure(self):
+        process = Mock(pid=123)
+        denied = PermissionError("live process remains inaccessible")
+        with (
+            patch.object(progress.sys, "platform", "linux"),
+            patch.object(os, "killpg", side_effect=denied) as stop,
+            patch.object(progress.time, "sleep") as sleep,
+            self.assertRaises(PermissionError) as failure,
+        ):
+            progress._stop_setup(process, True)
+        self.assertIs(failure.exception, denied)
+        stop.assert_called_once_with(123, signal.SIGTERM)
+        process.poll.assert_not_called()
+        sleep.assert_not_called()
 
     def test_phase_file_uses_launch_clock_and_stops_after_setup(self):
         # Keep simulated ticks exactly representable at whole-second boundaries.

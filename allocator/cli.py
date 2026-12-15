@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -12,6 +13,7 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import replace
+from itertools import groupby
 from pathlib import Path
 
 # A worker runs this file directly from an unpacked runtime.
@@ -23,18 +25,22 @@ from allocator import (
     config,
     iap,
     images,
+    latency,
     lifecycle,
+    locations,
     network,
+    nomenclature,
     onboarding,
     progress,
     receipt,
     restore,
     worker,
 )
-from allocator.capacity_advisor import Request, plan
+from allocator.capacity_advisor import Request
 from allocator.cloud import Cloud
 from allocator.examples import AllocateParser, help_rows
 from allocator.leases import IMAGES, admit, path_for, release
+from allocator.pricing import placement
 
 
 def region_name(value):
@@ -62,6 +68,14 @@ def interval(value):
             "Use a positive interval such as 30s, 5m, 2h or 1d"
         )
     return int(match[1]) * {"s": 1, "m": 60, "h": 3600, "d": 86400}[match[2]]
+
+
+def update_duration(value):
+    """Parse a cumulative lease budget within Compute Engine's 30s–120d cap."""
+    seconds = interval(value)
+    if not 30 <= seconds <= 120 * 86400:
+        raise argparse.ArgumentTypeError("Use a duration from 30s to 120d")
+    return seconds
 
 
 def flex_wait(value):
@@ -94,11 +108,38 @@ def show_plan(report):
     if report.get("dirty"):
         print("Local changes excluded · using the selected commit as the base.")
     if report["ranked"]:
-        print("\nRanked zones")
+        print("\nRanked zones" + locations.heading(report))
     else:
         print("\nNo eligible zones.")
-    for i, row in enumerate(report["ranked"], 1):
+
+    # Coalesce only adjacent, otherwise identical choices. JSON keeps every zone.
+    def group_key(row):
+        if "usd_per_hour" not in report:
+            return row
+        return {k: v for k, v in row.items() if k not in ("zone", "checked_at")}
+
+    groups = []
+    first = 1
+    for _, same in groupby(report["ranked"], group_key):
+        rows = list(same)
+        last = first + len(rows) - 1
+        rank = str(first) if first == last else f"{first}–{last}"
+        groups.append((rank, ", ".join(row["zone"] for row in rows), rows[0]))
+        first = last + 1
+    rank_width = max([2, *(len(rank) for rank, _, _ in groups)])
+    width = max((len(zones) for _, zones, _ in groups), default=0)
+    names = [
+        f"{zones:<{width}}  {locations.label(row)}".rstrip() for _, zones, row in groups
+    ]
+    column = max(map(len, names), default=0)
+    columns = shutil.get_terminal_size(fallback=(120, 24)).columns
+    indent = " " * (rank_width + 4)
+    for name, (rank, _, row) in zip(names, groups, strict=True):
         details = []
+        if "compute_usd_per_hour" in row:
+            details.append(f"${row['compute_usd_per_hour']:.5f}/h")
+        if timing := latency.label(row):
+            details.append(f"SSH {timing}")
         if row["obtainability"] is not None:
             details.append(f"{row['obtainability']:.0%} obtainability")
         if row["estimated_spot_seconds"] is not None:
@@ -108,7 +149,12 @@ def show_plan(report):
         if row["source"].startswith("Flex advice"):
             details.append("Flex forecast unavailable")
         details.append(network.summary(row["network"]))
-        print(f"  {i:>2}  {row['zone']:<23} " + "  ·  ".join(details))
+        prefix = f"  {rank:>{rank_width}}  {name:<{column}}"
+        summary = "  ·  ".join(details)
+        if len(prefix) + 5 + len(summary) > columns:
+            print(f"{prefix.rstrip()}\n{indent}{summary}")
+        else:
+            print(f"{prefix}  ·  {summary}")
     if report["excluded"]:
         print("\nExcluded regions")
         for region, reason in report["excluded"].items():
@@ -147,9 +193,7 @@ def parse_cli(argv):
         ("doctor", "Check configuration and access without making changes"),
     ):
         p = command(name, help=description)
-        p.add_argument(
-            "--gcp-project", metavar="ID", help="Use this Google Cloud project"
-        )
+        p.add_argument("--gcp-project", help="Use this Google Cloud project")
         p.add_argument(
             "--json", action="store_true", help="Print checks and actions as JSON"
         )
@@ -248,7 +292,7 @@ def parse_cli(argv):
             "--restore",
             nargs="?",
             const="latest",
-            metavar="ID",
+            metavar=nomenclature.SAVE_ID,
             help="Resume the latest compatible save or a specific ID on the worker",
         )
         p.add_argument(
@@ -258,7 +302,6 @@ def parse_cli(argv):
         )
         p.add_argument(
             "--gcp-project",
-            metavar="ID",
             help="Override the active Google Cloud project",
         )
         p.add_argument(
@@ -269,13 +312,12 @@ def parse_cli(argv):
         p.add_argument(
             "--nat",
             choices=("ephemeral", "existing"),
-            metavar="MODE",
             help="Use ephemeral (default) for automatic cleanup or existing to require a gateway already in place.",
         )
         p.add_argument(
             "--region",
             type=region_name,
-            help="Limit placement to one region (default: us-east4)"
+            help="Limit placement to one region. Defaults to US regions ranked by price and SSH latency."
             if kind == "cpu"
             else "Limit placement to one region (default: East Asia)",
         )
@@ -319,7 +361,6 @@ def parse_cli(argv):
                 "--gpu",
                 choices=["l4"],
                 default="l4",
-                metavar="MODEL",
                 help="GPU model (l4)",
             )
             p.add_argument(
@@ -371,9 +412,9 @@ def parse_cli(argv):
             nargs="*",
             metavar="TARGET",
             help=(
-                "cpu, gpu or full VM names (default: this VM, or all running VMs on a launch computer)"
+                f"{nomenclature.TARGET_HELP} (default: this VM, or all running VMs on a launch computer)"
                 if action == "save"
-                else "cpu, gpu or full VM names (default: all allocator VMs)"
+                else f"{nomenclature.TARGET_HELP} (default: all Allocate VMs)"
             ),
         )
         if action == "save":
@@ -391,9 +432,35 @@ def parse_cli(argv):
             p.add_argument(
                 "--duration",
                 type=interval,
-                metavar="TIME",
                 help="Look back from now, capped at VM creation. Use s, m, h or d (default: current session)",
             )
+    p = command(
+        "update",
+        help="Update a worker's cumulative lease runtime",
+        description=(
+            "Change the total runtime budget across all boots of one worker. "
+            "A running VM requires --restart because Google Cloud can only "
+            "modify scheduling on a stopped VM. Spot capacity may be lost. "
+            "Run on the launch computer."
+        ),
+    )
+    p.add_argument("target", help=nomenclature.TARGET_HELP)
+    p.add_argument(
+        "--duration",
+        type=update_duration,
+        required=True,
+        help="New cumulative lease budget, 30s–120d; cannot be below time remaining",
+    )
+    p.add_argument(
+        "--plan",
+        action="store_true",
+        help="Preview without stopping or changing the VM",
+    )
+    p.add_argument(
+        "--restart",
+        action="store_true",
+        help="Explicitly allow stopping a running VM, then restart it after updating",
+    )
     p = command(
         "restore",
         help="Restore saved work in the current checkout",
@@ -405,7 +472,6 @@ def parse_cli(argv):
     p.add_argument(
         "selector",
         nargs="?",
-        metavar="ID",
         help="Save ID from --list (default: latest compatible save)",
     )
     mode = p.add_mutually_exclusive_group()
@@ -417,7 +483,7 @@ def parse_cli(argv):
         action="store_true",
         help="Check the save without changing this checkout",
     )
-    p.add_argument("--gcp-project", metavar="ID", help="Use this Google Cloud project")
+    p.add_argument("--gcp-project", help="Use this Google Cloud project")
     p.add_argument("--json", action="store_true", help="Print JSON")
     p = command(
         "ssh",
@@ -430,9 +496,7 @@ def parse_cli(argv):
         metavar="TARGET",
         help="cpu or gpu",
     )
-    p.add_argument(
-        "name", nargs="?", metavar="VM_NAME", help="Select one VM if several match"
-    )
+    p.add_argument("name", nargs="?", help=nomenclature.VM_NAME_HELP)
     for action, help_text in (
         ("stop", "Stop a VM and keep its disks and remaining runtime"),
         ("start", "Restart a stopped VM and restore its connections"),
@@ -449,12 +513,12 @@ def parse_cli(argv):
                 action="store_true",
                 help="Delete even if the project has not been saved",
             )
-        p.add_argument("target", metavar="TARGET", help="cpu, gpu or the full VM name")
+        p.add_argument("target", help=nomenclature.TARGET_HELP)
     sections = [
         ("Setup", ("init", "doctor")),
         ("Launch", ("cpu", "gpu", "spot")),
         ("Monitor", ("status", "time", "cost")),
-        ("Manage", ("ssh", "save", "restore", "stop", "start", "release")),
+        ("Manage", ("ssh", "save", "restore", "stop", "start", "update", "release")),
         ("Infrastructure", ("image", "nat")),
     ]
     lines = []
@@ -529,11 +593,11 @@ def dispatch(cli, args):
                 args.targets, dry_run=args.plan, instance_id=args.instance_id
             )
     if (
-        args.kind in ("start", "stop", "release")
+        args.kind in ("start", "stop", "update", "release")
         and args.target not in lifecycle.WORKLOAD
         and not re.fullmatch(r"allocate-(?:gpu|cpu)-[0-9]+-[0-9]+", args.target)
     ):
-        cli.error("Use cpu, gpu or a full VM name")
+        cli.error(f"Use {nomenclature.TARGET_HELP}")
     project = getattr(args, "project", None)
     if (
         args.kind == "image"
@@ -608,6 +672,10 @@ def dispatch(cli, args):
         return report(cloud, args.targets, **options)
     if args.kind == "ssh":
         return lifecycle.refresh(cloud, args.target, args.name)
+    if args.kind == "update":
+        return lifecycle.update_runtime(
+            cloud, args.target, args.duration, plan=args.plan, restart=args.restart
+        )
     if args.kind in ("start", "stop", "release"):
         return lifecycle.manage(
             cloud, args.kind, args.target, no_save=getattr(args, "no_save", False)
@@ -616,6 +684,7 @@ def dispatch(cli, args):
         from allocator.pricing import compare, table
 
         report = compare(cloud, args.resource, args.region, args.refresh)
+        report = locations.annotate(report, worker=bool(lifecycle.local_name()))
         print(json.dumps(report, indent=2) if args.json else table(report))
         if "pricing_error" in report:
             sys.exit("Price lookup failed. " + report["pricing_error"])
@@ -650,7 +719,7 @@ def launch(args, cloud, directory):
 
     def inputs():
         source = (
-            worker.prepare(args.project, args.branch, directory)
+            worker.prepare(args.project, args.branch, directory, bundle=not args.plan)
             if args.project
             else None
         )
@@ -665,7 +734,7 @@ def launch(args, cloud, directory):
     # Source and image checks are independent of machine and zone availability.
     with ThreadPoolExecutor(max_workers=1) as pool:
         ready = pool.submit(inputs)
-        report = plan(cloud, req)
+        report = placement(cloud, req)
         progress.stage(
             "Checking project and image" if args.project else "Checking the VM image"
         )
@@ -705,7 +774,10 @@ def launch(args, cloud, directory):
 
         details["preemption_notice_seconds"] = NOTICE_SECONDS
     report.update(details)
+    if "pricing_error" in report and not (args.plan and args.json):
+        print("CPU prices unavailable. " + report["pricing_error"], file=sys.stderr)
     if args.plan:
+        report = locations.annotate(report, worker=bool(lifecycle.local_name()))
         if args.json:
             print(json.dumps(report, indent=2))
         else:

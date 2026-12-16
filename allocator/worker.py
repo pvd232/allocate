@@ -11,7 +11,7 @@ from urllib.parse import urlencode
 
 from . import config, progress, project
 from .environment import viper_bucket
-from .leases import IMAGES
+from .leases import IMAGES, matches_resource
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT = {"cpu": "ubuntu", "gpu": "cuda"}
@@ -175,20 +175,30 @@ def tunnel_label(resource):
     return hashlib.sha256(resource.split("/versions/")[0].encode()).hexdigest()[:32]
 
 
-def check_tunnel(cloud, label, name=None):
-    """Check the project for a competing worker before admission and activation."""
+def check_tunnel(cloud, label, *, lease=None):
+    """Require a free secret before admission and the leased instance alone at setup."""
+    found = False
     params = {"filter": f'labels.allocate-tunnel = "{label}"'}
     while True:
         page = cloud.call("/aggregated/instances?" + urlencode(params))
+        if page.get("unreachables"):
+            raise ValueError("Check tunnel reservations across all zones")
         for zone in page.get("items", {}).values():
             for vm in zone.get("instances", []):
-                if vm["name"] != name and vm["labels"].get("allocate-tunnel") == label:
+                if vm.get("labels", {}).get("allocate-tunnel") != label:
+                    continue
+                if lease is None or not matches_resource(
+                    vm, lease["name"], lease.get("id")
+                ):
                     raise ValueError(
                         f"Tunnel secret reserved by {vm['name']}. Choose a separate tunnel ID and secret."
                     )
+                found = True
         if not page.get("nextPageToken"):
-            return
+            break
         params["pageToken"] = page["nextPageToken"]
+    if lease is not None and not found:
+        raise ValueError("Expected the leased instance in the tunnel reservations")
 
 
 def select_image(cloud, kind, choice, source=None, *, with_tunnel=False):
@@ -273,7 +283,9 @@ def select_image(cloud, kind, choice, source=None, *, with_tunnel=False):
     else:
         named = project.IMAGE_NAME.fullmatch(choice)
         slug = named["slug"] if named else choice
-        image = project.selected(cloud, slug, name=choice if named else None)
+        image = project.selected(
+            cloud, slug, name=choice if named else None, with_tunnel=with_tunnel
+        )
     if choice != "auto" and (
         not image or choice not in (slug, image.rsplit("/", 1)[-1])
     ):

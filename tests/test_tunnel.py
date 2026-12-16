@@ -148,17 +148,40 @@ class Tunnel(unittest.TestCase):
         )
         self.assertEqual(vm["labels"]["allocate-tunnel"], label)
         self.assertNotIn(REFERENCE, json.dumps(vm))
+        lease = {"name": vm["name"], "id": "42"}
         page = {
             "items": {
-                "zones/us-east4-a": {"instances": [dict(vm, status="TERMINATED")]}
+                "zones/us-east4-a": {
+                    "instances": [dict(vm, id="42", status="TERMINATED")]
+                }
             }
         }
         cloud = Mock()
         cloud.call.side_effect = [page, {"nextPageToken": "page+2"}, page]
-        worker.check_tunnel(cloud, label, vm["name"])
+        worker.check_tunnel(cloud, label, lease=lease)
         with self.assertRaisesRegex(ValueError, vm["name"]):
             worker.check_tunnel(cloud, label)
         self.assertIn("pageToken=page%2B2", cloud.call.call_args.args[0])
+
+    def test_tunnel_setup_requires_observed_lease_identity(self):
+        label = worker.tunnel_label(REFERENCE)
+        lease = {"name": "allocate-cpu-1-2", "id": "42"}
+        vm = dict(lease, labels={"allocate-tunnel": label})
+        for instances in (
+            [],
+            [dict(vm, labels={})],
+            [dict(vm, id=None)],
+            [dict(vm, name="allocate-cpu-1-3")],
+            [dict(vm, id="43"), vm],
+        ):
+            page = {"items": {"zones/west": {"instances": instances}}}
+            with self.subTest(instances=instances), self.assertRaises(ValueError):
+                worker.check_tunnel(
+                    Mock(call=Mock(return_value=page)), label, lease=lease
+                )
+        partial = {"unreachables": ["zones/east"]}
+        with self.assertRaises(ValueError):
+            worker.check_tunnel(Mock(call=Mock(return_value=partial)), label)
 
     def test_optional_image_and_automatic_build_selection(self):
         primary = seed()
@@ -197,6 +220,19 @@ class Tunnel(unittest.TestCase):
             worker.select_image(client(cached), "cpu", "auto", source)[2]["match"],
             "build",
         )
+        for checkout, cloud in [
+            (None, Mock(call=Mock(return_value=cached))),
+            (source, client(cached)),
+        ]:
+            with self.subTest(checkout=checkout), self.assertRaises(ValueError):
+                worker.select_image(cloud, "cpu", name, checkout)
+        cached["creationTimestamp"] = "2026-11-01"
+        for requested, expected in [(False, primary), (True, cached)]:
+            cloud = Mock(call=Mock(return_value={"items": [primary, cached]}))
+            link, _, _ = worker.select_image(
+                cloud, "cpu", "demo", with_tunnel=requested
+            )
+            self.assertEqual(link, expected["selfLink"])
         subprocess.run(["bash", "-n", project.SCRIPTS / "check_tunnel.sh"], check=True)
 
     def test_cached_and_downloaded_setup_wait_for_readiness(self):

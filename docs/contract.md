@@ -27,6 +27,8 @@ A receipt identifies the worker, time limit, placement, image decision, network 
 
 ## Review and release
 
+Run `python3 -B tools/check_worker.py` to compare simulated tunnel reservations and bare CPU image selections with the [Lean proofs](../lean/Worker.lean). The proofs assume a complete inventory for one project and accurate image labels.
+
 Every active requirement has one review block and a named success and rejection case. Bind all active checks to the same source tree. Retain the baseline, patch digest, exact test commands, results and reviewed Git revision. A failed test, an absent observer or a change in reviewed files invalidates the affected evidence. Record human review separately from machine checks. A change in the contract requires a new review of its affected requirements.
 
 **Phase 5 covers ownership, persistence and restore.** The [six recovery requirements](recovery.md#verification) cover account and project isolation, Git and VIPER snapshots, save selection, reconstruction on fresh compute, release and interruption handling, and the CLI. A shared service account or writable bucket requires a trusted group of users. Permissions remain the responsibility of the cloud administrator.

@@ -189,7 +189,7 @@ def check_lease(record, name, *, project, owner):
         raise RuntimeError("Wrong lease for this project and account")
 
 
-def _matches(resource, name, expected_id):
+def matches_resource(resource, name, expected_id):
     """Compute resource IDs are decimal strings, including on the stored lease."""
     return (
         isinstance(resource, dict)
@@ -215,7 +215,7 @@ def verify(record, vm, disk, *, project, owner):
     """Require the expected project, worker label, lease and disk identities."""
     name = record["name"]
     check_lease(record, name, project=project, owner=owner)
-    if not _matches(vm, name, record.get("id")) or not _matches(
+    if not matches_resource(vm, name, record.get("id")) or not matches_resource(
         disk, name, record.get("disk_id")
     ):
         raise RuntimeError("Instance or disk identity changed, refusing to act")
@@ -261,7 +261,7 @@ def release(cloud, name):
         verify(record, vm, disk, project=cloud.project, owner=owner)
         if record.get("build_source"):
             target = cloud.call(f"{scope}/disks/{name}-target")
-            if not _matches(target, name + "-target", record.get("target_id")):
+            if not matches_resource(target, name + "-target", record.get("target_id")):
                 raise RuntimeError("Image target disk was replaced")
         kind = role(name).upper()
         progress.stage(f"Deleting {kind} in {record['zone']}")

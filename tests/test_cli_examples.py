@@ -16,7 +16,7 @@ from unittest.mock import patch
 from allocator import __version__, lifecycle, onboarding, restore
 from allocator.config import Settings
 from allocator.examples import EXAMPLES
-from allocator.worker import Source
+from allocator.worker import Source, tunnel_label
 
 CLI = Path(__file__).resolve().parents[1] / "allocator/cli.py"
 FAMILY = "allocate-demo-cpu"
@@ -500,7 +500,6 @@ class ExampleInvocations(unittest.TestCase):
 
     def test_tunnel_plan_and_activation(self):
         """The secret reference reaches installation after a private preview."""
-        self.cloud.call.return_value = {}
         self.effects["config.resolve"].return_value = replace(
             self.settings,
             tunnel_project="secret-project",
@@ -517,25 +516,41 @@ class ExampleInvocations(unittest.TestCase):
             (("gpu", "--duration", "4h", "--tunnel", "gpu-secret"), "gpu-secret"),
         ]:
             with self.subTest(args=args):
+                reference = f"projects/secret-project/secrets/{secret}/versions/2"
+                holder = dict(
+                    self.effects["leases.admit"].return_value,
+                    labels={"allocate-tunnel": tunnel_label(reference)},
+                )
+                self.cloud.call.side_effect = [
+                    {},
+                    {"items": {"zones/us-east4-a": {"instances": [holder]}}},
+                ]
                 receipt = self.launch_json(*args)
                 self.assertEqual(receipt["tunnel"], "ready")
                 self.assertNotIn(secret, json.dumps(receipt))
                 self.assertEqual(
                     self.effects["worker.install"].call_args.kwargs["tunnel"],
-                    f"projects/secret-project/secrets/{secret}/versions/2",
+                    reference,
                 )
         self.effects["project.build"].assert_not_called()
 
     def test_tunnel_conflict_during_admission_releases_new_worker(self):
         self.effects["leases.release"].side_effect = None
-        with (
-            patch(
-                "allocator.worker.check_tunnel",
-                side_effect=[None, ValueError("tunnel conflict")],
-            ),
-            self.assertRaises(SystemExit),
-        ):
+        label = tunnel_label("projects/research-lab/secrets/research/versions/latest")
+        holder = dict(
+            self.effects["leases.admit"].return_value, labels={"allocate-tunnel": label}
+        )
+        self.cloud.call.side_effect = [
+            {},
+            {
+                "items": {"zones/us-east4-a": {"instances": [holder]}},
+                "nextPageToken": "2",
+            },
+            {"items": {"zones/us-east4-b": {"instances": [dict(holder, id="3")]}}},
+        ]
+        with self.assertRaises(SystemExit):
             self.launch_json("cpu", "--bare", "--tunnel", "research")
+        self.assertEqual(self.cloud.call.call_count, 3)
         self.effects["leases.release"].assert_called_once_with(
             self.cloud, VALUES["VM_NAME"]
         )

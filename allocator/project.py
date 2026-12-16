@@ -287,21 +287,29 @@ def matches(image, family=None):
     )
 
 
-def selected(cloud, slug, *, name=None):
-    """Resolve a verified family or exact managed image without a Git checkout."""
+def _selectable(image, family, with_tunnel):
+    return (
+        matches(image, family)
+        and image["labels"].get("verified") == "yes"
+        and (with_tunnel or image["labels"].get("tunnel") != "yes")
+    )
+
+
+def selected(cloud, slug, *, name=None, with_tunnel=False):
+    """Resolve a family or exact image for a bare CPU launch."""
     family = _family(slug)
     if name is not None:
         match = IMAGE_NAME.fullmatch(name)
         if not match or match["family"] != family:
             raise ValueError("Expected an exact image name in this family")
-    path = name or "family/" + family
-    image = cloud.call("/global/images/" + path, missing=True)
-    if (
-        matches(image, family)
-        and (name is None or image["name"] == name)
-        and image["labels"].get("verified") == "yes"
-    ):
-        return image["selfLink"]
+        candidates = [cloud.call("/global/images/" + name, missing=True)]
+    else:
+        candidates = inventory(cloud)
+    for image in candidates:
+        if _selectable(image, family, with_tunnel) and (
+            name is None or image["name"] == name
+        ):
+            return image["selfLink"]
     return None
 
 
@@ -395,12 +403,10 @@ def resolve(
     candidates = {
         i["name"]: i
         for i in inventory(cloud)
-        if matches(i, family)
-        and i["labels"].get("verified") == "yes"
-        and choice in ("auto", slug, i["name"])
+        if _selectable(i, family, with_tunnel) and choice in ("auto", slug, i["name"])
     }
     variants = [(name, files)]
-    if with_tunnel or choice in candidates:
+    if with_tunnel:
         cached = tunnel_files(files)
         variants.insert(0, (f"{family}-{digest(base, cached)}", cached))
     if with_tunnel and choice == "auto":

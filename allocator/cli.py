@@ -860,7 +860,7 @@ def launch(args, cloud, directory):
                 file=sys.stderr,
             )
         if label:
-            worker.check_tunnel(cloud, label, name)
+            worker.check_tunnel(cloud, label, lease=lease)
         host = lifecycle.connection(cloud, lease)
         messages = worker.install(
             host,

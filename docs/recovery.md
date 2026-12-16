@@ -15,6 +15,12 @@ Use a committed VIPER GCS destination and keep the original launch branch availa
 
 Replace the example ID with one from your list. The default is the latest save for the original launch commit. A different commit in the list means you should first open a clean checkout of that revision on its original branch. For a project without a portable origin, keep its directory name. Local restore checks for conflicting files and leaves dependency installation to you. On a new worker, Allocate uses the recovered manifests for image selection and locked installation. The launch commit still selects the recovery bucket.
 
+## Scheduled saves
+
+CPU and GPU workers with a committed VIPER GCS bucket run `allocate save` at 30 and 5 minutes before expiry. The worker reads its own Google Cloud deadline at each boot, including after `allocate start` or a runtime update. A boot with less than 30 minutes of runtime skips the first checkpoint. If setup finishes late, the worker runs the latest applicable checkpoint immediately while time remains.
+
+Check the launch receipt for **Automatic saves**. On the VM, use `sudo journalctl -u allocate-autosave.service` for attempts, save IDs and errors. The service retries inventory lookup if it fails. Each checkpoint runs once per deadline. A failed save leaves later checkpoints in place and the VM still expires on schedule. Stage new files with `git add` or ignore them before the checkpoint. An untracked file can block the entire save. The separate Spot preemption watcher remains active.
+
 ## What survives
 
 The archive includes the launch and saved revisions, unpublished commits descending from the launch revision, the staged and unstaged changes separately, dependency manifest hashes and valid VIPER version pointers. VIPER publishes the artifacts themselves. A save waits for publication checks. Keep the bucket and the original Git history available after deleting the worker.

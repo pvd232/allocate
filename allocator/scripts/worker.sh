@@ -57,7 +57,7 @@ if [[ $seed == 1 ]]; then
 fi
 if [[ -z $project ]]; then exit 0; fi
 
-branch=$2 revision=$3 origin=$4 user_name=$5 user_email=$6 match=$7
+branch=$2 revision=$3 origin=$4 user_name=$5 user_email=$6 match=$7 autosave=$8
 packages=()
 for command in git curl; do
     command -v "$command" >/dev/null || packages+=("$command")
@@ -92,4 +92,28 @@ if [[ -f uv.lock && -f pyproject.toml ]]; then
     bash "$scripts/sync_environment.sh" "$match" uv sync --locked
 else
     python3 -IB "$infra/allocator/environment.py"
+fi
+
+if [[ $autosave == 1 ]]; then
+    user=$(id -un)
+    [[ $user =~ ^[a-z_][a-z0-9_-]*$ ]]
+    sudo -n tee /etc/systemd/system/allocate-autosave.service >/dev/null <<UNIT
+[Unit]
+Description=Allocate lease saves
+Wants=network-online.target
+After=network-online.target
+[Service]
+User=$user
+WorkingDirectory=~
+Environment=PATH=/home/$user/.local/bin:/usr/local/bin:/usr/bin:/bin:/snap/bin
+ExecStart=/usr/bin/python3 -IBu tools/allocate/allocator/autosave.py
+Restart=on-failure
+RestartSec=15
+UMask=0077
+[Install]
+WantedBy=multi-user.target
+UNIT
+    sudo -n systemctl daemon-reload
+    sudo -n systemctl enable --now --quiet allocate-autosave.service
+    echo 'Automatic saves · 30 and 5 minutes before expiry'
 fi

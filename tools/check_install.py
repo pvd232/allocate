@@ -31,6 +31,7 @@ print(json.dumps([cli.__file__, list(topics(parser))]))
 """
 
 REQUIRED = {
+    "allocator/autosave.py",
     "allocator/cli.py",
     "allocator/preempt.py",
     "allocator/compute-skus.csv",

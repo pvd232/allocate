@@ -76,7 +76,9 @@ class WorkerCase(unittest.TestCase):
             nat="existing",
         )
         vm = {"name": "allocate-cpu-1-2", "model": "STANDARD"}
-        for name, command in (("hostname", "echo " + vm["name"]), ("sudo", "exit 0")):
+        sudo = """echo "$*" >> "$HOME/sudo.log"
+if [ "$2" = tee ]; then cat > "$HOME/${3##*/}"; fi"""
+        for name, command in (("hostname", "echo " + vm["name"]), ("sudo", sudo)):
             path = home / name
             path.write_text("#!/bin/sh\n" + command + "\n")
             path.chmod(0o700)
@@ -244,6 +246,24 @@ class GitWorker(WorkerCase):
         )
         self.assertEqual(git(repo, "remote", "get-url", "origin"), url)
         self.assertIn("VIPER bucket · gs://original-bucket", result.stdout)
+        self.assertIn("Automatic saves · 30 and 5 minutes", result.stdout)
+        unit = (home / "allocate-autosave.service").read_text()
+        self.assertIn("User=" + subprocess.check_output(["id", "-un"], text=True), unit)
+        self.assertIn("tools/allocate/allocator/autosave.py", unit)
+        self.assertTrue((home / "tools/allocate/allocator/autosave.py").is_file())
+        self.assertIn(
+            "systemctl enable --now --quiet allocate-autosave.service",
+            (home / "sudo.log").read_text(),
+        )
+
+    def test_no_autosave_without_recovery_destination(self):
+        git(self.repo, "rm", "-q", "viper.toml")
+        git(self.repo, "commit", "-qm", "No recovery destination")
+        source = worker.prepare(self.repo, None, self.root)
+        home, result = self._install(source)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((home / "allocate-autosave.service").exists())
+        self.assertNotIn("Automatic saves", result.stdout)
 
     def test_shell_rejects_revision_mismatch_before_setup(self):
         from dataclasses import replace
@@ -259,6 +279,7 @@ class GitWorker(WorkerCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((home / "tools/allocate/launch-project").read_text(), "\n")
         self.assertFalse((home / "projects").exists())
+        self.assertFalse((home / "allocate-autosave.service").exists())
         page = subprocess.check_output(
             [home / ".local/bin/allocate", "help", "restore"],
             cwd=home,

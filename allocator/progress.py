@@ -90,6 +90,7 @@ _SUMMARY = (
     "Environment ready",
     "Libraries · ",
     "VIPER bucket · gs://",
+    "Automatic saves · ",
     "WARNING:",
     "Warning:",
     "Cache unavailable.",

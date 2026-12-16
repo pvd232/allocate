@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from allocator import gcp_setup, lifecycle, network, project, worker
 from allocator.cloud import ApiError
 from allocator.ownership import owner_id
-from tests.test_gcp_setup import Fixture
+from tests.test_gcp_setup import PLANNING, Fixture
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -24,23 +24,33 @@ def snapshots(values):
 
 def setup():
     """Observe the actual IAM commands issued by administrator setup."""
-    for role, bound in itertools.product(
-        ("missing", "reader", "conflict"), (False, True)
+    for reader, role, bound in itertools.product(
+        ("inventory", "planning"), ("missing", "reader", "conflict"), (False, True)
     ):
-        yield [role, bound], setup_result(role, bound)
+        yield [role, bound], setup_result(reader, role, bound)
 
 
-def setup_result(role, bound):
+def setup_result(reader, role, bound):
     cloud = Fixture()
-    grant = {
-        "role": f"projects/{cloud.project}/roles/allocateWorkerInventory",
-        "members": ["serviceAccount:" + cloud.service_account],
+    names = {
+        "inventory": "allocateWorkerInventory",
+        "planning": "allocateWorkerPlanning",
     }
-    policy = [grant] if bound else []
+    permissions = PLANNING if reader == "planning" else ("compute.instances.list",)
+    grants = {
+        key: {
+            "role": f"projects/{cloud.project}/roles/{name}",
+            "members": ["serviceAccount:" + cloud.service_account],
+        }
+        for key, name in names.items()
+    }
+    grant = grants[reader]
+    policy = [g for key, g in grants.items() if key != reader or bound]
+    field = reader + "_role"
     if role == "missing":
-        cloud.inventory_role = None
+        setattr(cloud, field, None)
     elif role == "conflict":
-        cloud.inventory_role = {"includedPermissions": ["compute.instances.delete"]}
+        setattr(cloud, field, {"includedPermissions": ["compute.instances.delete"]})
     changes = []
 
     def record(client, *args):
@@ -48,12 +58,12 @@ def setup_result(role, bound):
             "iam",
             "roles",
             "create",
-            "allocateWorkerInventory",
-            "--title=allocateWorkerInventory",
+            names[reader],
+            "--title=" + names[reader],
             "--stage=GA",
-            "--permissions=compute.instances.list",
+            "--permissions=" + ",".join(permissions),
         ):
-            client.inventory_role = {"includedPermissions": ["compute.instances.list"]}
+            setattr(client, field, {"includedPermissions": list(permissions)})
             changes.append("create")
         elif args == (
             "projects",
@@ -73,7 +83,7 @@ def setup_result(role, bound):
         patch.object(network, "_gcloud", side_effect=record),
     ):
         rows = gcp_setup.initialize(cloud, apply=True)
-    row = next(r for r in rows if r["name"] == "worker inventory")
+    row = next(r for r in rows if r["name"] == "worker " + reader)
     if row["status"] != "ok" and changes:
         raise AssertionError("Failed setup changed the policy")
     return changes if row["status"] == "ok" else None

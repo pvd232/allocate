@@ -10,6 +10,16 @@ from .cloud import ApiError
 
 INVENTORY_ROLE = "allocateWorkerInventory"
 INVENTORY_PERMISSION = "compute.instances.list"
+PLANNING_ROLE = "allocateWorkerPlanning"
+PLANNING_PERMISSIONS = (
+    "compute.advice.capacity",
+    "compute.machineTypes.get",
+    "compute.projects.get",
+    "compute.regions.get",
+    "compute.regions.list",
+    "compute.routers.list",
+    "compute.subnetworks.get",
+)
 
 SERVICES = (
     "compute.googleapis.com",
@@ -30,12 +40,11 @@ _COMPUTE = (
     "compute.instances.delete",
     "compute.instances.get",
     INVENTORY_PERMISSION,
+    *PLANNING_PERMISSIONS,
     "compute.instances.setLabels",
     "compute.instances.setMetadata",
     "compute.instances.setServiceAccount",
     "compute.instances.setTags",
-    "compute.routers.list",
-    "compute.subnetworks.get",
     "compute.subnetworks.use",
     "compute.zoneOperations.get",
 )
@@ -65,34 +74,51 @@ def _access(cloud, project_url, worker_url):
     return "ok", detail
 
 
-def _inventory_plan(cloud):
-    return network.role_plan(
-        cloud,
-        network.bindings(cloud),
-        INVENTORY_ROLE,
-        cloud.service_account,
-        (INVENTORY_PERMISSION,),
-    )
+def _worker_role(cloud, apply, role, permissions):
+    """Inspect or prepare an exact project role for the selected worker."""
 
+    def plan(client):
+        return network.role_plan(
+            client, network.bindings(client), role, client.service_account, permissions
+        )
 
-def _inventory(cloud, apply):
-    """Check the worker grant from the launcher and exercise it from a worker."""
-    detail = f"{INVENTORY_PERMISSION} for {cloud.service_account}"
-    if cloud.account == cloud.service_account:
-        try:
-            cloud.call("/aggregated/instances?maxResults=1&fields=kind")
-        except ApiError as error:
-            if error.status != 403:
-                raise
-            return "error", f"Check {detail}. {error}"
-        return "ok", detail
+    detail = f"{', '.join(permissions)} for {cloud.service_account}"
     if apply:
-        changed = network.apply_setup(cloud, _inventory_plan)
-        if changed and _inventory_plan(cloud):
+        if network.apply_setup(cloud, plan) and plan(cloud):
             return "error", f"Waiting for {detail}. Retry after IAM propagation."
-    elif _inventory_plan(cloud):
-        return "error", f"Grant {detail} through {INVENTORY_ROLE}."
+    elif plan(cloud):
+        return "error", f"Grant {detail} through {role}."
+    return "ok", f"{role} for {cloud.service_account}"
+
+
+def _inventory(cloud):
+    """Exercise inventory directly on the worker."""
+    detail = f"{INVENTORY_PERMISSION} for {cloud.service_account}"
+    try:
+        cloud.call("/aggregated/instances?maxResults=1&fields=kind")
+    except ApiError as error:
+        if error.status != 403:
+            raise
+        return "error", f"Check {detail}. {error}"
     return "ok", detail
+
+
+def _planning(cloud, project_url):
+    """Check effective read permissions without requiring IAM policy visibility."""
+    try:
+        result = cloud.call(
+            project_url + ":testIamPermissions",
+            "POST",
+            {"permissions": list(PLANNING_PERMISSIONS)},
+        )
+    except ApiError as error:
+        if error.status != 403:
+            raise
+        return "error", f"Cannot verify planning access for {cloud.account}. {error}"
+    missing = sorted(set(PLANNING_PERMISSIONS) - set(result.get("permissions", [])))
+    if missing:
+        return "error", f"Missing {', '.join(missing)} for {cloud.account}"
+    return "ok", f"CPU and GPU planning reads verified for {cloud.account}"
 
 
 def initialize(cloud, *, apply=False):
@@ -144,12 +170,18 @@ def initialize(cloud, *, apply=False):
         if not re.fullmatch(r"[a-z][a-z0-9-]{4,28}[a-z0-9]", project or ""):
             return "error", "Expected a Google Cloud project ID"
         if nested and not admin and cloud.account:
-            check("worker inventory", remedy, _inventory, cloud, False)
+            check("worker inventory", remedy, _inventory, cloud)
+            check("worker planning", remedy, _planning, cloud, project_url)
         try:
             info = cloud.call(project_url)
         except ApiError as exc:
             if exc.status != 403:
                 raise
+            if nested and not admin:
+                return (
+                    "warning",
+                    f"Worker cannot inspect administrator settings for {project}.",
+                )
             # An unused project can expose Service Usage before Resource Manager.
             # The Compute resource ID is not the project number.
             api = "cloudresourcemanager.googleapis.com"
@@ -302,7 +334,11 @@ def initialize(cloud, *, apply=False):
         worker,
     )
     if not nested and (not admin or (write and services_ready and worker_ready)):
-        check("worker inventory", remedy, _inventory, cloud, admin)
+        for label, role, permissions in (
+            ("worker inventory", INVENTORY_ROLE, (INVENTORY_PERMISSION,)),
+            ("worker planning", PLANNING_ROLE, PLANNING_PERMISSIONS),
+        ):
+            check(label, remedy, _worker_role, cloud, admin, role, permissions)
     check(
         "nested compute" if nested else "compute access",
         f"Ask an administrator to check the listed Compute permissions in {project} "

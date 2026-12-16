@@ -81,7 +81,14 @@ Use `allocate init --gcp-project PROJECT_ID` to select a project explicitly. If 
 
 An administrator can preview shared setup with `allocate init --admin --plan` and apply it with `allocate init --admin`. Review the selected project first. Billing must already be linked. Allow time for API activation and rerun setup after propagation. Organization policies, initial access to the project and permissions to launch or attach service accounts remain administrator responsibilities.
 
-Administrator setup grants the worker service account `compute.instances.list` through the project role `allocateWorkerInventory`. Every VM sharing that account can read instance details and metadata across the project. Allocate filters the results by launch owner. Run `allocate doctor gcp` on a worker to check live inventory access.
+Administrator setup assigns two project roles to the configured worker service account. Every VM sharing that account receives these reads.
+
+| Project role | Access |
+| --- | --- |
+| `allocateWorkerInventory` | `compute.instances.list` exposes VM details and metadata across the project. Allocate filters results by launch owner. |
+| `allocateWorkerPlanning` | `compute.projects.get`, `compute.regions.get`, `compute.regions.list`, `compute.machineTypes.get`, `compute.routers.list`, `compute.subnetworks.get` and `compute.advice.capacity` support CPU and GPU previews and Spot comparisons. |
+
+For existing projects, rerun `allocate init --admin` once to add missing roles and bindings. Setup rejects a same-name role with different permissions. Run `allocate doctor gcp` on the worker to check inventory and planning access. Launching a VM from a worker requires separate provisioning privileges.
 
 The normal launch path uses the default network and its regional subnets, private addresses and SSH through IAP. Administrator setup prepares the worker service account, tagged TCP 22 ingress from IAP and a port-restricted tunnel grant for the worker. The existing ephemeral NAT mechanism uses a separate cleanup identity and a Google Cloud Workflow. Allocate reuses managed infrastructure. A gateway can serve multiple workers until the last dependent private VM is gone. With `nat = "existing"`, Allocate requires a covering gateway and leaves its lifecycle to its owner.
 

@@ -7,6 +7,16 @@ from unittest.mock import patch
 from allocator import gcp_setup, network
 from allocator.cloud import ApiError
 
+PLANNING = (
+    "compute.advice.capacity",
+    "compute.machineTypes.get",
+    "compute.projects.get",
+    "compute.regions.get",
+    "compute.regions.list",
+    "compute.routers.list",
+    "compute.subnetworks.get",
+)
+
 
 class Fixture:
     project = "fixture-project"
@@ -28,6 +38,7 @@ class Fixture:
         self.service_metadata = None
         self.worker_denied = False
         self.inventory_role = {"includedPermissions": ["compute.instances.list"]}
+        self.planning_role = {"includedPermissions": list(PLANNING)}
 
     def call(self, path, method="GET", body=None, *, missing=False):
         if (
@@ -36,6 +47,12 @@ class Fixture:
             and missing
         ):
             return self.inventory_role
+        if (
+            path
+            == f"{network.IAM}/projects/{self.project}/roles/allocateWorkerPlanning"
+            and missing
+        ):
+            return self.planning_role
         if path == "/aggregated/instances?maxResults=1&fields=kind":
             if "compute.instances.list" in self.missing:
                 raise ApiError(403, "compute.instances.list denied")
@@ -116,8 +133,12 @@ class SetupTests(unittest.TestCase):
             "role": f"projects/{self.cloud.project}/roles/allocateWorkerInventory",
             "members": ["serviceAccount:" + self.cloud.service_account],
         }
+        self.planning = dict(
+            self.grant,
+            role=f"projects/{self.cloud.project}/roles/allocateWorkerPlanning",
+        )
         self.policy = self.enterContext(
-            patch.object(network, "bindings", return_value=[self.grant])
+            patch.object(network, "bindings", return_value=[self.grant, self.planning])
         )
         self.command = self.enterContext(
             patch.object(network, "_gcloud", side_effect=AssertionError)
@@ -126,7 +147,7 @@ class SetupTests(unittest.TestCase):
     def test_inventory_preview_apply_and_repeat(self):
         self.cloud.settings.nat = "existing"
         self.cloud.inventory_role = None
-        self.policy.return_value = []
+        self.policy.return_value = [self.planning]
         row = next(
             r for r in gcp_setup.inspect(self.cloud) if r["name"] == "worker inventory"
         )
@@ -154,12 +175,125 @@ class SetupTests(unittest.TestCase):
                         "--condition=None",
                     ),
                 )
-                self.policy.return_value = [self.grant]
+                self.policy.return_value = [self.grant, self.planning]
 
         self.command.side_effect = apply
         for _ in range(2):
             self.assertEqual(self.findings(True)["worker inventory"], "ok")
         self.assertEqual(self.command.call_count, 2)
+
+    def test_fresh_project_grants_both_readers_once(self):
+        self.cloud.inventory_role = self.cloud.planning_role = None
+        policy = self.policy.return_value = []
+        expected = {
+            "allocateWorkerInventory": (
+                self.grant,
+                "inventory_role",
+                ("compute.instances.list",),
+            ),
+            "allocateWorkerPlanning": (self.planning, "planning_role", PLANNING),
+        }
+
+        def apply(cloud, *args):
+            if args[:3] == ("iam", "roles", "create"):
+                _, field, permissions = expected[args[3]]
+                self.assertEqual(args[-1], "--permissions=" + ",".join(permissions))
+                setattr(cloud, field, {"includedPermissions": list(permissions)})
+            else:
+                grant, _, _ = expected[args[4].rsplit("/", 1)[1]]
+                self.assertEqual(
+                    args,
+                    (
+                        "projects",
+                        "add-iam-policy-binding",
+                        cloud.project,
+                        "--member=serviceAccount:" + cloud.service_account,
+                        "--role=" + grant["role"],
+                        "--condition=None",
+                    ),
+                )
+                policy.append(grant)
+
+        self.command.side_effect = apply
+        for _ in range(2):
+            self.assertEqual(set(self.findings(True).values()), {"ok"})
+        self.assertEqual(self.command.call_count, 4)
+        self.assertCountEqual(policy, [self.grant, self.planning])
+
+    def test_planning_upgrade_preview_apply_and_repeat(self):
+        self.cloud.settings.nat = "existing"
+        self.cloud.planning_role = None
+        self.policy.return_value = [self.grant]
+        preview = next(
+            r for r in gcp_setup.inspect(self.cloud) if r["name"] == "worker planning"
+        )
+        self.assertEqual(preview["status"], "error")
+        for name in (*PLANNING, self.cloud.service_account, "allocateWorkerPlanning"):
+            self.assertIn(name, preview["detail"])
+        self.command.assert_not_called()
+
+        def apply(cloud, *args):
+            if args[:3] == ("iam", "roles", "create"):
+                self.assertEqual(args[3], "allocateWorkerPlanning")
+                self.assertEqual(args[-1], "--permissions=" + ",".join(PLANNING))
+                cloud.planning_role = {"includedPermissions": list(PLANNING)}
+            else:
+                self.assertEqual(
+                    args,
+                    (
+                        "projects",
+                        "add-iam-policy-binding",
+                        cloud.project,
+                        "--member=serviceAccount:" + cloud.service_account,
+                        "--role=" + self.planning["role"],
+                        "--condition=None",
+                    ),
+                )
+                self.policy.return_value.append(self.planning)
+
+        self.command.side_effect = apply
+        for _ in range(2):
+            self.assertEqual(self.findings(True)["worker planning"], "ok")
+        self.assertEqual(self.command.call_count, 2)
+
+    def test_planning_conflict_and_unconfirmed_binding(self):
+        for role in (
+            {"includedPermissions": [*PLANNING, "compute.instances.create"]},
+            {"includedPermissions": list(PLANNING[:-1])},
+            {"includedPermissions": list(PLANNING), "stage": "DISABLED"},
+        ):
+            self.cloud.planning_role = role
+            self.assertEqual(self.findings(True)["worker planning"], "error")
+        self.command.assert_not_called()
+        self.cloud.planning_role = {"includedPermissions": list(PLANNING)}
+        self.policy.return_value = [
+            self.grant,
+            dict(self.planning, condition={"expression": "false"}),
+        ]
+        self.command.side_effect = None
+        self.assertEqual(self.findings(True)["worker planning"], "error")
+        self.command.assert_called_once()
+
+    def test_worker_checks_each_planning_read_without_admin_visibility(self):
+        self.cloud.account = self.cloud.service_account
+        self.cloud.service_metadata = {"state": "ENABLED"}
+        for permission in PLANNING:
+            self.cloud.missing = {permission}
+            row = next(
+                r
+                for r in gcp_setup.inspect(self.cloud)
+                if r["name"] == "worker planning"
+            )
+            self.assertEqual(row["status"], "error")
+            self.assertIn(permission, row["detail"])
+            self.assertIn("init --admin --gcp-project fixture-project", row["fix"])
+        self.cloud.missing.clear()
+        statuses = self.findings()
+        self.assertEqual(statuses["worker planning"], "ok")
+        self.assertEqual(statuses["project"], "warning")
+        self.policy.assert_not_called()
+        self.command.assert_not_called()
+        self.assertEqual(self.cloud.writes, [])
 
     def test_inventory_conflict_and_unconfirmed_binding(self):
         self.cloud.inventory_role["includedPermissions"].append(
@@ -168,7 +302,10 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(self.findings(True)["worker inventory"], "error")
         self.command.assert_not_called()
         self.cloud.inventory_role["includedPermissions"].pop()
-        self.policy.return_value = [dict(self.grant, condition={"expression": "false"})]
+        self.policy.return_value = [
+            self.planning,
+            dict(self.grant, condition={"expression": "false"}),
+        ]
         self.command.side_effect = None
         self.assertEqual(self.findings(True)["worker inventory"], "error")
         self.command.assert_called_once()
@@ -346,7 +483,8 @@ class SetupTests(unittest.TestCase):
         for permission in self.cloud.missing:
             self.assertIn(permission, probe["detail"])
         self.assertIn(self.cloud.account, probe["fix"])
-        project, service = self.cloud.queries
+        planning, project, service = self.cloud.queries
+        self.assertEqual(planning[1], {"permissions": list(PLANNING)})
         self.assertEqual(
             project[0],
             "https://cloudresourcemanager.googleapis.com/v1/projects/fixture-project:testIamPermissions",

@@ -12,7 +12,8 @@ inductive Change where
   | createReader
   | bindWorker
 
-/-- The reader role carries exactly compute.instances.list for the selected project. -/
+/-- Each reader is checked independently. The adapter classifies an active role as
+    a reader only when its permissions match the inventory or planning set exactly. -/
 def plan (role : Role) (bound : Bool) : Option (List Change) :=
   match role with
   | .conflict => none

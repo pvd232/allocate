@@ -1,16 +1,15 @@
-"""Project prerequisites for Allocate. IAM grants and network setup live elsewhere.
-
-Service Usage and Resource Manager must be accessible. The administrator can
-enable the Cloud Billing API to inspect billing, but only a project with active
-billing may receive further changes. Inspection never changes cloud resources.
-"""
+"""Inspect project prerequisites and prepare worker access during administrator setup."""
 
 import re
+import subprocess
 import time
 
 from . import network
 from .capacity_advisor import diagnostic_regions
 from .cloud import ApiError
+
+INVENTORY_ROLE = "allocateWorkerInventory"
+INVENTORY_PERMISSION = "compute.instances.list"
 
 SERVICES = (
     "compute.googleapis.com",
@@ -30,7 +29,7 @@ _COMPUTE = (
     "compute.instances.create",
     "compute.instances.delete",
     "compute.instances.get",
-    "compute.instances.list",
+    INVENTORY_PERMISSION,
     "compute.instances.setLabels",
     "compute.instances.setMetadata",
     "compute.instances.setServiceAccount",
@@ -66,25 +65,61 @@ def _access(cloud, project_url, worker_url):
     return "ok", detail
 
 
-def initialize(cloud, *, apply=False):
-    """Inspect the selected project and optionally enable APIs and create its worker.
+def _inventory_plan(cloud):
+    return network.role_plan(
+        cloud,
+        network.bindings(cloud),
+        INVENTORY_ROLE,
+        cloud.service_account,
+        (INVENTORY_PERMISSION,),
+    )
 
-    Only explicit administrator setup may write. A pending service activation
-    blocks dependent setup until a subsequent check confirms readiness.
-    """
+
+def _inventory(cloud, apply):
+    """Check the worker grant from the launcher and exercise it from a worker."""
+    detail = f"{INVENTORY_PERMISSION} for {cloud.service_account}"
+    if cloud.account == cloud.service_account:
+        try:
+            cloud.call("/aggregated/instances?maxResults=1&fields=kind")
+        except ApiError as error:
+            if error.status != 403:
+                raise
+            return "error", f"Check {detail}. {error}"
+        return "ok", detail
+    if apply:
+        changed = network.apply_setup(cloud, _inventory_plan)
+        if changed and _inventory_plan(cloud):
+            return "error", f"Waiting for {detail}. Retry after IAM propagation."
+    elif _inventory_plan(cloud):
+        return "error", f"Grant {detail} through {INVENTORY_ROLE}."
+    return "ok", detail
+
+
+def initialize(cloud, *, apply=False):
+    """Inspect project prerequisites and apply administrator changes after validation."""
     results = []
     admin = apply is True
 
     def check(name, fix, probe, *args):
         try:
             status, detail = probe(*args)
-        except (RuntimeError, OSError, ValueError, KeyError, TypeError) as exc:
+        except (
+            RuntimeError,
+            OSError,
+            ValueError,
+            KeyError,
+            TypeError,
+            subprocess.SubprocessError,
+        ) as exc:
             # Users can launch in a prepared project without administrative visibility.
             limited = (
                 name != "project"
                 and not admin
-                and isinstance(exc, ApiError)
-                and exc.status == 403
+                and (
+                    isinstance(exc, PermissionError)
+                    or isinstance(exc, ApiError)
+                    and exc.status == 403
+                )
             )
             status = "warning" if limited else "error"
             detail = ("Unverified · " if limited else "") + " ".join(str(exc).split())[
@@ -108,6 +143,8 @@ def initialize(cloud, *, apply=False):
         nonlocal number
         if not re.fullmatch(r"[a-z][a-z0-9-]{4,28}[a-z0-9]", project or ""):
             return "error", "Expected a Google Cloud project ID"
+        if nested and not admin and cloud.account:
+            check("worker inventory", remedy, _inventory, cloud, False)
         try:
             info = cloud.call(project_url)
         except ApiError as exc:
@@ -135,6 +172,10 @@ def initialize(cloud, *, apply=False):
             return "error", "Invalid project number"
         return "ok", project
 
+    nested = cloud.account == cloud.service_account
+    remedy = (
+        f"Ask an administrator to run allocate init --admin --gcp-project {project}."
+    )
     if not check(
         "project",
         "Verify the project ID, Resource Manager API and project read access.",
@@ -255,12 +296,13 @@ def initialize(cloud, *, apply=False):
             return "error", f"Expected active worker {email}"
         return "ok", email
 
-    check(
+    worker_ready = check(
         "worker",
         "Have an administrator provision a separate active worker and allow IAM reads.",
         worker,
     )
-    nested = cloud.account == email
+    if not nested and (not admin or (write and services_ready and worker_ready)):
+        check("worker inventory", remedy, _inventory, cloud, admin)
     check(
         "nested compute" if nested else "compute access",
         f"Ask an administrator to check the listed Compute permissions in {project} "

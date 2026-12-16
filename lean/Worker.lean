@@ -1,7 +1,71 @@
 import Release
 
-/-! Worker launch decisions over a complete project inventory. -/
+/-! Worker permissions, inventory completeness and launch decisions. -/
 namespace Worker
+
+inductive Role where
+  | missing
+  | reader
+  | conflict
+
+inductive Change where
+  | createReader
+  | bindWorker
+
+/-- The reader role carries exactly compute.instances.list for the selected project. -/
+def plan (role : Role) (bound : Bool) : Option (List Change) :=
+  match role with
+  | .conflict => none
+  | .missing => some (.createReader :: if bound then [] else [.bindWorker])
+  | .reader => some (if bound then [] else [.bindWorker])
+
+def applyChange (state : Role × Bool) : Change → Role × Bool
+  | .createReader => (.reader, state.2)
+  | .bindWorker => (state.1, true)
+
+/-- Applying every planned IAM change establishes the reader role and binding. -/
+theorem prepared (role : Role) (bound : Bool) (changes : List Change)
+    (planned : plan role bound = some changes) :
+    changes.foldl applyChange (role, bound) = (.reader, true) := by
+  cases role <;> cases bound <;> simp [plan] at planned <;> subst changes <;> rfl
+
+theorem ready (role : Role) (bound : Bool) :
+    plan role bound = some [] ↔ role = .reader ∧ bound = true := by
+  cases role <;> cases bound <;> simp [plan]
+
+/-- Each successful page contains the observed VM names in provider order. -/
+inductive Page where
+  | more (rows : List String)
+  | last (rows : List String)
+  | failed
+
+def inventory : List Page → Option (List String)
+  | [.last rows] => some rows
+  | .more rows :: rest => (inventory rest).map (rows ++ ·)
+  | _ => none
+
+theorem pages (earlier : List (List String)) (rest : List Page) :
+    inventory (earlier.map Page.more ++ rest) =
+      (inventory rest).map (earlier.flatten ++ ·) := by
+  induction earlier with
+  | nil => simp
+  | cons rows tail ih =>
+    simp [inventory, ih, Function.comp_def]
+
+/-- A denied or partial page invalidates every earlier observation. -/
+theorem failed (earlier : List (List String)) (rest : List Page) :
+    inventory (earlier.map Page.more ++ .failed :: rest) = none := by
+  rw [pages]
+  rfl
+
+theorem complete (earlier : List (List String)) (rows : List String) :
+    inventory (earlier.map Page.more ++ [.last rows]) = some (earlier.flatten ++ rows) := by
+  rw [pages]
+  rfl
+
+theorem truncated (earlier : List (List String)) :
+    inventory (earlier.map Page.more) = none := by
+  simpa [inventory] using pages earlier []
 
 /-- VM name and Compute Engine instance ID for the selected secret. -/
 abbrev Holder := String × Option String

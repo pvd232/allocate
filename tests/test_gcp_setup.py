@@ -4,7 +4,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from allocator import gcp_setup
+from allocator import gcp_setup, network
 from allocator.cloud import ApiError
 
 
@@ -27,8 +27,19 @@ class Fixture:
         self.billing_api_required = False
         self.service_metadata = None
         self.worker_denied = False
+        self.inventory_role = {"includedPermissions": ["compute.instances.list"]}
 
     def call(self, path, method="GET", body=None, *, missing=False):
+        if (
+            path
+            == f"{network.IAM}/projects/{self.project}/roles/allocateWorkerInventory"
+            and missing
+        ):
+            return self.inventory_role
+        if path == "/aggregated/instances?maxResults=1&fields=kind":
+            if "compute.instances.list" in self.missing:
+                raise ApiError(403, "compute.instances.list denied")
+            return {"kind": "compute#instanceAggregatedList"}
         if method == "POST" and path.endswith(":testIamPermissions"):
             self.queries.append((path, body))
             return {"permissions": sorted(set(body["permissions"]) - self.missing)}
@@ -101,6 +112,76 @@ class Fixture:
 class SetupTests(unittest.TestCase):
     def setUp(self):
         self.cloud = Fixture()
+        self.grant = {
+            "role": f"projects/{self.cloud.project}/roles/allocateWorkerInventory",
+            "members": ["serviceAccount:" + self.cloud.service_account],
+        }
+        self.policy = self.enterContext(
+            patch.object(network, "bindings", return_value=[self.grant])
+        )
+        self.command = self.enterContext(
+            patch.object(network, "_gcloud", side_effect=AssertionError)
+        )
+
+    def test_inventory_preview_apply_and_repeat(self):
+        self.cloud.settings.nat = "existing"
+        self.cloud.inventory_role = None
+        self.policy.return_value = []
+        row = next(
+            r for r in gcp_setup.inspect(self.cloud) if r["name"] == "worker inventory"
+        )
+        self.assertEqual(row["status"], "error")
+        self.assertIn("compute.instances.list", row["detail"])
+        self.assertIn(self.cloud.service_account, row["detail"])
+        self.command.assert_not_called()
+
+        def apply(cloud, *args):
+            if args[:3] == ("iam", "roles", "create"):
+                self.assertEqual(args[3], "allocateWorkerInventory")
+                self.assertEqual(args[-1], "--permissions=compute.instances.list")
+                cloud.inventory_role = {
+                    "includedPermissions": ["compute.instances.list"]
+                }
+            else:
+                self.assertEqual(
+                    args,
+                    (
+                        "projects",
+                        "add-iam-policy-binding",
+                        cloud.project,
+                        "--member=serviceAccount:" + cloud.service_account,
+                        "--role=" + self.grant["role"],
+                        "--condition=None",
+                    ),
+                )
+                self.policy.return_value = [self.grant]
+
+        self.command.side_effect = apply
+        for _ in range(2):
+            self.assertEqual(self.findings(True)["worker inventory"], "ok")
+        self.assertEqual(self.command.call_count, 2)
+
+    def test_inventory_conflict_and_unconfirmed_binding(self):
+        self.cloud.inventory_role["includedPermissions"].append(
+            "compute.instances.delete"
+        )
+        self.assertEqual(self.findings(True)["worker inventory"], "error")
+        self.command.assert_not_called()
+        self.cloud.inventory_role["includedPermissions"].pop()
+        self.policy.return_value = [dict(self.grant, condition={"expression": "false"})]
+        self.command.side_effect = None
+        self.assertEqual(self.findings(True)["worker inventory"], "error")
+        self.command.assert_called_once()
+
+    def test_worker_checks_live_inventory_before_project_diagnostics(self):
+        self.cloud.account = self.cloud.service_account
+        self.cloud.service_metadata = {"state": "ENABLED"}
+        self.cloud.missing = {"compute.instances.list"}
+        self.assertEqual(self.findings()["worker inventory"], "error")
+        self.cloud.missing.clear()
+        self.assertEqual(self.findings()["worker inventory"], "ok")
+        self.policy.assert_not_called()
+        self.command.assert_not_called()
 
     def findings(self, apply=False):
         rows = gcp_setup.initialize(self.cloud, apply=apply)

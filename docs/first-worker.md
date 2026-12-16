@@ -107,7 +107,7 @@ Allocate leaves this gateway in place. If the check says no gateway covers the s
 allocate init --admin --gcp-project PROJECT_ID --plan
 ```
 
-Review the project and missing resources. To enable required APIs and set up the worker identity, IAP access and applicable NAT cleanup infrastructure, run the following. These changes persist after release.
+Review the project and missing resources. Administrator setup enables required APIs and prepares the worker identity, IAP access and applicable NAT cleanup infrastructure. The worker identity gains project-wide read access to VM details and metadata through `compute.instances.list`. These changes persist after release.
 
 ```sh
 allocate init --admin --gcp-project PROJECT_ID

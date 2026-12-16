@@ -8,6 +8,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+from urllib.parse import urlencode
 
 from . import config, progress
 
@@ -27,6 +28,46 @@ class ApiError(RuntimeError):
     def __init__(self, status, message):
         self.status = status
         super().__init__(f"Google API {status}: {message}")
+
+
+def instances(cloud, label, value, fields):
+    """Collect every page of a label-filtered Compute Engine inventory."""
+    params = {
+        "filter": f'labels.{label} = "{value}"',
+        "fields": (
+            "nextPageToken,unreachables,warning/code,"
+            f"items/*(warning/code,instances({fields}))"
+        ),
+    }
+    result = []
+    tokens = set()
+    while True:
+        try:
+            page = cloud.call("/aggregated/instances?" + urlencode(params))
+        except ApiError as error:
+            if error.status == 403:
+                hint = f"Check compute.instances.list for {cloud.account} in {cloud.project}."
+                if cloud.account == cloud.service_account:
+                    hint += f" Ask an administrator to run allocate init --admin --gcp-project {cloud.project}."
+                raise RuntimeError(f"{hint} {error}") from error
+            raise
+        zones = page.get("items", {}).values()
+        if page.get("unreachables") or any(
+            item.get("warning", {}).get("code") not in (None, "NO_RESULTS_ON_PAGE")
+            for item in (page, *zones)
+        ):
+            raise ValueError(
+                f"Incomplete VM inventory for {cloud.project}. Retry the request."
+            )
+        for zone in zones:
+            result.extend(zone.get("instances", []))
+        token = page.get("nextPageToken")
+        if not token:
+            return result
+        if token in tokens:
+            raise ValueError("Repeated VM inventory page. Retry the request.")
+        tokens.add(token)
+        params["pageToken"] = token
 
 
 class Cloud:

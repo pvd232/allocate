@@ -1,14 +1,18 @@
-"""Replay simulated tunnel reservations and CPU image choices in Lean."""
+"""Compare worker setup, discovery, reservations and CPU images with Lean."""
 
 import itertools
+import json
 import subprocess
 import sys
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from allocator import project, worker
+from allocator import gcp_setup, lifecycle, network, project, worker
+from allocator.cloud import ApiError
+from allocator.ownership import owner_id
+from tests.test_gcp_setup import Fixture
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -18,10 +22,116 @@ def snapshots(values):
         yield from itertools.product(values, repeat=size)
 
 
+def setup():
+    """Observe the actual IAM commands issued by administrator setup."""
+    for role, bound in itertools.product(
+        ("missing", "reader", "conflict"), (False, True)
+    ):
+        yield [role, bound], setup_result(role, bound)
+
+
+def setup_result(role, bound):
+    cloud = Fixture()
+    grant = {
+        "role": f"projects/{cloud.project}/roles/allocateWorkerInventory",
+        "members": ["serviceAccount:" + cloud.service_account],
+    }
+    policy = [grant] if bound else []
+    if role == "missing":
+        cloud.inventory_role = None
+    elif role == "conflict":
+        cloud.inventory_role = {"includedPermissions": ["compute.instances.delete"]}
+    changes = []
+
+    def record(client, *args):
+        if args == (
+            "iam",
+            "roles",
+            "create",
+            "allocateWorkerInventory",
+            "--title=allocateWorkerInventory",
+            "--stage=GA",
+            "--permissions=compute.instances.list",
+        ):
+            client.inventory_role = {"includedPermissions": ["compute.instances.list"]}
+            changes.append("create")
+        elif args == (
+            "projects",
+            "add-iam-policy-binding",
+            client.project,
+            "--member=" + grant["members"][0],
+            "--role=" + grant["role"],
+            "--condition=None",
+        ):
+            policy.append(grant)
+            changes.append("bind")
+        else:
+            raise AssertionError(args)
+
+    with (
+        patch.object(network, "bindings", return_value=policy),
+        patch.object(network, "_gcloud", side_effect=record),
+    ):
+        rows = gcp_setup.initialize(cloud, apply=True)
+    row = next(r for r in rows if r["name"] == "worker inventory")
+    if row["status"] != "ok" and changes:
+        raise AssertionError("Failed setup changed the policy")
+    return changes if row["status"] == "ok" else None
+
+
+def inventory():
+    """Drive the production inventory through populated, empty and failed pages."""
+    cloud = Fixture()
+    owner = owner_id(cloud)
+    vm = {
+        "zone": "zones/us-west4-a",
+        "id": "1",
+        "labels": {
+            "allocate-owner": owner,
+            "workload": "allocate-cpu",
+            "allocate-lease": "1" * 32,
+        },
+        "metadata": {"items": [{"key": "allocate-owner", "value": owner}]},
+    }
+    for earlier in snapshots([False, True]):
+        for last in ("empty", "populated", "denied", "partial", "warning"):
+            pages, inputs = [], []
+            for i, present in enumerate((*earlier, last == "populated")):
+                rows = [f"allocate-cpu-1-{i}"] if present else []
+                page = {
+                    "items": {
+                        "zone": {"instances": [dict(vm, name=name) for name in rows]}
+                    }
+                }
+                if i < len(earlier):
+                    page["nextPageToken"] = str(i)
+                    inputs.append(["more", rows])
+                else:
+                    inputs.append(["last", rows])
+                pages.append(page)
+            if last in ("denied", "partial", "warning"):
+                inputs[-1] = ["failed", []]
+                pages[-1] = {
+                    "denied": ApiError(403, "denied"),
+                    "partial": {"unreachables": ["zone"]},
+                    "warning": {
+                        "items": {"zone": {"warning": {"code": "UNREACHABLE"}}}
+                    },
+                }[last]
+            with (
+                patch.object(cloud, "call", side_effect=pages),
+                patch.object(subprocess, "check_output", return_value=b"[]"),
+            ):
+                try:
+                    observed = [vm["name"] for vm in lifecycle.inventory(cloud)]
+                except (RuntimeError, ValueError):
+                    observed = None
+            yield inputs, observed
+
+
 def reservations():
     def holder(vm):
-        ident = f'some "{vm["id"]}"' if "id" in vm else "none"
-        return f'("{vm["name"]}", {ident})'
+        return [vm["name"], vm.get("id")]
 
     vm = {"name": "worker", "id": "1", "labels": {"allocate-tunnel": "test"}}
     missing = {k: v for k, v in vm.items() if k != "id"}
@@ -30,16 +140,15 @@ def reservations():
             {"items": {"zone": {"instances": [v]}}, "nextPageToken": str(i)}
             for i, v in enumerate(seen)
         ]
-        rows = ", ".join(map(holder, seen))
+        rows = list(map(holder, seen))
         for lease in (None, vm, missing):
             cloud = Mock(call=Mock(side_effect=[*pages, {}]))
             try:
                 worker.check_tunnel(cloud, "test", lease=lease)
-                result = "true"
+                result = True
             except ValueError:
-                result = "false"
-            expected = f"(some {holder(lease)})" if lease else "none"
-            yield f"accepts {expected} [{rows}] = {result}"
+                result = False
+            yield [holder(lease) if lease else None, rows], result
 
 
 def images():
@@ -47,7 +156,7 @@ def images():
     flags = list(itertools.product([True, False], repeat=2))
     for seen in snapshots(flags):
         items = []
-        outcomes = {None: "none"}
+        outcomes = {None: None}
         for i, (verified, tools) in enumerate(seen):
             name = f"{family}-{i:016x}"
             labels = {"managed-by": "allocate", "verified": "yes" if verified else "no"}
@@ -63,25 +172,27 @@ def images():
                     "status": "READY",
                 }
             )
-            outcomes[name] = f"some {str((verified, tools)).lower()}"
-        rows = str(list(seen)).lower()
+            outcomes[name] = [verified, tools]
         for requested in (True, False):
             cloud = Mock(call=Mock(return_value={"items": items}))
             link = project.selected(cloud, "demo", with_tunnel=requested)
-            yield f"pick {str(requested).lower()} {rows} = {outcomes[link]}"
+            yield [requested, seen], outcomes[link]
+
+
+def check():
+    cases = {fn.__name__: list(fn()) for fn in (setup, inventory, reservations, images)}
+    inputs = {name: [x for x, _ in rows] for name, rows in cases.items()}
+    subprocess.run(["lake", "build", "workerCheck"], cwd=ROOT / "lean", check=True)
+    response = subprocess.check_output(
+        [ROOT / "lean/.lake/build/bin/workerCheck"], input=json.dumps(inputs), text=True
+    )
+    expected = json.loads(response)
+    for name, rows in cases.items():
+        for (data, observed), answer in zip(rows, expected[name], strict=True):
+            if observed != answer:
+                raise ValueError(f"{name} {data}: Python {observed}, Lean {answer}")
+        print(f"{name} · {len(rows)} decisions agree")
 
 
 if __name__ == "__main__":
-    cases = [*reservations(), *images()]
-    source = "import Worker\nopen Worker\n" + "".join(
-        f"example : {case} := by decide\n" for case in cases
-    )
-    subprocess.run(["lake", "build", "Worker"], cwd=ROOT / "lean", check=True)
-    subprocess.run(
-        ["lake", "env", "lean", "--stdin"],
-        cwd=ROOT / "lean",
-        input=source,
-        text=True,
-        check=True,
-    )
-    print(f"Lean verified {len(cases)} Python decisions.")
+    check()

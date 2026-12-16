@@ -11,7 +11,7 @@ import time
 import uuid
 
 from . import leases, network, nomenclature, progress
-from .cloud import Cloud, error_message
+from .cloud import Cloud, error_message, instances
 from .leases import deadline, timestamp
 from .ownership import owner_id, owns
 from .project import connection, ssh_route
@@ -25,24 +25,16 @@ def inventory(cloud):
     """Discover workers for this project and launch account only."""
     owner = owner_id(cloud)
     progress.stage("Checking VM status")
-    output = subprocess.check_output(
-        [
-            "gcloud",
-            "compute",
-            "instances",
-            "list",
-            f"--project={cloud.project}",
-            f"--account={cloud.account}",
-            (
-                "--format=json(name,id,zone,status,labels,creationTimestamp,machineType,"
-                'metadata.items.filter("key~^allocate-owner$"),'
-                "disks[].boot,disks[].diskSizeGb,lastStartTimestamp,lastStopTimestamp,"
-                "scheduling,resourceStatus.scheduling.terminationTimestamp)"
-            ),
-        ]
+    rows = instances(
+        cloud,
+        "allocate-owner",
+        owner,
+        "name,id,zone,status,labels,creationTimestamp,machineType,metadata/items(key,value),"
+        "disks(boot,diskSizeGb),lastStartTimestamp,lastStopTimestamp,scheduling,"
+        "resourceStatus/scheduling/terminationTimestamp",
     )
     result = []
-    for vm in json.loads(output):
+    for vm in rows:
         labels = vm.get("labels") or {}
         if not owns(vm, owner) or not re.fullmatch(
             r"[0-9a-f]{32}", labels.get("allocate-lease", "")
@@ -54,8 +46,13 @@ def inventory(cloud):
             continue
         if labels.get("workload") != WORKLOAD[kind]:
             continue
-        vm["zone"] = vm["zone"].rsplit("/", 1)[-1]
-        result.append(vm)
+        result.append(
+            dict(
+                vm,
+                zone=vm["zone"].rsplit("/", 1)[-1],
+                metadata={"items": [{"key": "allocate-owner", "value": owner}]},
+            )
+        )
     return result
 
 

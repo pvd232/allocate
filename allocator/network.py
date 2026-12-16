@@ -78,6 +78,49 @@ def apply_setup(cloud, plan):
     return bool(commands)
 
 
+def role_plan(cloud, policy, name, member, permissions):
+    """Plan a project role and binding after checking the exact permission set."""
+    commands = []
+    role = f"projects/{cloud.project}/roles/{name}"
+    info = cloud.call(f"{IAM}/{role}", missing=True)
+    if info is None:
+        commands.append(
+            (
+                "iam",
+                "roles",
+                "create",
+                name,
+                f"--title={name}",
+                "--stage=GA",
+                "--permissions=" + ",".join(permissions),
+            )
+        )
+    elif (
+        info.get("deleted")
+        or info.get("stage") == "DISABLED"
+        or set(info["includedPermissions"]) != set(permissions)
+    ):
+        raise ValueError(
+            f"Conflicting role {role}. Ask an administrator to review its permissions."
+        )
+    principal = "serviceAccount:" + member
+    if not any(
+        b["role"] == role and principal in b["members"] and "condition" not in b
+        for b in policy
+    ):
+        commands.append(
+            (
+                "projects",
+                "add-iam-policy-binding",
+                cloud.project,
+                f"--member={principal}",
+                f"--role={role}",
+                "--condition=None",
+            )
+        )
+    return commands
+
+
 def _manager(cloud):
     return cloud.call(
         "https://workflows.googleapis.com/v1/" + cloud.workflow, missing=True
@@ -115,43 +158,7 @@ def _plan(cloud):
         ("allocateNatCleanup", cleanup, CLEANUP),
         ("allocateNatInvoker", cloud.service_account, INVOKE),
     ):
-        role = f"projects/{cloud.project}/roles/{name}"
-        info = cloud.call(f"{IAM}/{role}", missing=True)
-        if info is None:
-            commands.append(
-                (
-                    "iam",
-                    "roles",
-                    "create",
-                    name,
-                    f"--title={name}",
-                    "--stage=GA",
-                    "--permissions=" + ",".join(permissions),
-                )
-            )
-        elif (
-            info.get("deleted")
-            or info.get("stage") == "DISABLED"
-            or set(info["includedPermissions"]) != set(permissions)
-        ):
-            raise ValueError(
-                f"Conflicting role {role}. Ask an administrator to review its permissions."
-            )
-        principal = "serviceAccount:" + member
-        if not any(
-            b["role"] == role and principal in b["members"] and "condition" not in b
-            for b in policy
-        ):
-            commands.append(
-                (
-                    "projects",
-                    "add-iam-policy-binding",
-                    cloud.project,
-                    f"--member={principal}",
-                    f"--role={role}",
-                    "--condition=None",
-                )
-            )
+        commands.extend(role_plan(cloud, policy, name, member, permissions))
 
     # Workflows can return the service account's email or numeric identity.
     if not (

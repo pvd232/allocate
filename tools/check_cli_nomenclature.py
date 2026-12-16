@@ -165,11 +165,6 @@ def audit_text():
             entries.append(
                 (str(file.relative_to(ROOT)), command.removeprefix("allocate "))
             )
-    for source, cmd in entries:
-        try:
-            parse_documented("allocate " + cmd)
-        except (ValueError, IndexError) as exc:
-            errors.append(f"{source}: {exc}")
     # Include package, test, and tooling docstrings.
     for file in sorted(
         path
@@ -199,6 +194,11 @@ def audit_text():
                         command.removeprefix("allocate "),
                     )
                 )
+    for source, cmd in entries:
+        try:
+            parse_documented("allocate " + cmd)
+        except (ValueError, IndexError) as exc:
+            errors.append(f"{source}: {exc}")
     return errors, len(entries), len(all_options)
 
 

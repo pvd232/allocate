@@ -41,6 +41,10 @@ REQUIRED = {
     "allocator/scripts/install_uv.sh",
     "allocator/scripts/sync_environment.sh",
     "allocator/scripts/worker.sh",
+    "allocator/tunnel.py",
+    "allocator/scripts/tunnel_tools.py",
+    "allocator/scripts/check_tunnel.sh",
+    "allocator/scripts/desktop-commander.package-lock.json",
 }
 
 

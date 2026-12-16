@@ -65,7 +65,8 @@ Preview a six-hour lease with `allocate update VM_NAME --duration 6h --plan`. Th
 - Allocate bundles one committed branch. Local edits and untracked files stay on the launching machine. Use `--branch BRANCH` to choose another committed branch. A shallow clone needs `git fetch --unshallow`.
 - A local repository can have no remote. For a private repository, clone it where you already have access. The bundle includes the branch history. The worker receives the Git author identity and a credential-free origin when available. Credentials stay off the worker. Set up a separate, appropriately scoped credential if you need remote writes there.
 - `allocate doctor git --push` checks GitHub push permission for the configured account via the GitHub CLI. It sends no commits. GitHub authentication is optional for a local bundle.
-- A committed `pyproject.toml` and `uv.lock` enable locked installation. An exact CPU cache match tries offline installation first. A compatible image synchronizes changed dependencies directly. Automatic selection falls back to Ubuntu if there is no suitable CPU image. The plan explains the choice. Use `allocate image inspect .` for details.
+- A committed `pyproject.toml` and `uv.lock` enable locked installation. An exact CPU cache match tries offline installation first. A compatible image synchronizes changed dependencies directly.
+- With a supported project name and a committed `.python-version` alongside those files, `allocate cpu` builds and verifies a missing cache. Temporary VMs, disks and image storage incur charges. Preview with `allocate cpu --plan`. Use `--image ubuntu` to skip the cache, or set `image = "ubuntu"` under `[environment]`. Restores reuse existing caches and fall back to Ubuntu.
 - `allocate cpu --bare` skips repository inference. To work from elsewhere, specify a checkout path, such as `allocate cpu ~/projects/model --plan`.
 
 ## Onboarding and permissions
@@ -106,6 +107,33 @@ image = "auto"
 ```
 
 Explicit arguments take precedence over repository settings, then user settings, the active gcloud context and built-in defaults. The worker keeps its attached identity. Keep personal account names in user configuration or your existing CLI profiles.
+
+## Desktop Commander
+
+Use `--tunnel` to give a private [OpenAI Secure MCP Tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) shell and file access as the worker login user. Choose a separate tunnel ID and secret for each concurrent worker.
+
+1. Register the tunnel in OpenAI and create a restricted runtime key with Tunnels Read and Use.
+2. Enable Secret Manager in the project that holds the secret. Store the tunnel ID on line one and the runtime key on line two of a single secret version.
+3. Grant the worker service account `roles/secretmanager.secretAccessor` on that secret. Use a dedicated identity for trusted workloads. Every VM sharing the identity can read the secret.
+
+```sh
+allocate cpu --tunnel cpu-tunnel --plan
+allocate cpu --tunnel cpu-tunnel
+allocate gpu --duration 4h --tunnel gpu-tunnel
+```
+
+Set optional defaults in `~/.config/allocate/config.toml`. The project defaults to the VM project. `allocate cpu --tunnel` uses the configured secret. `--tunnel SECRET` overrides its name.
+
+```toml
+[tunnel]
+project = "secret-project"
+secret = "cpu-tunnel"
+version = "latest"
+```
+
+The worker fetches the secret at service startup and keeps the credentials in memory-backed storage. The receipt reports readiness after a local tool check and a successful poll. Select the tunnel in your private MCP app and verify the VM name with `hostname`.
+
+CPU launches with `--tunnel` use a separate cache with Node.js, Desktop Commander and the tunnel client. Prebuild it with `allocate image build . --with-tunnel`. GPU and base-image launches install those tools on the worker when you request a tunnel.
 
 ## Pick up where you left off
 

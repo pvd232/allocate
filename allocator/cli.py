@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stdout
 from dataclasses import replace
 from itertools import groupby
 from pathlib import Path
@@ -32,6 +32,7 @@ from allocator import (
     nomenclature,
     onboarding,
     progress,
+    project,
     receipt,
     restore,
     worker,
@@ -103,6 +104,8 @@ def show_plan(report):
     print(f"Image  {report['image'].rsplit('/', 1)[-1]}")
     if selection := report.get("image_selection"):
         receipt.show_selection(selection)
+    if report.get("tunnel"):
+        print("Tunnel  Desktop Commander via OpenAI Secure MCP Tunnel")
     if report.get("flex_wait_seconds"):
         print(f"Queue limit  {lifecycle.clock(report['flex_wait_seconds'])}")
     if report.get("dirty"):
@@ -277,11 +280,17 @@ def parse_cli(argv):
         p.add_argument("--project", help="Git checkout name, path or remote URL")
         p.add_argument(
             "--image",
-            help="auto, ubuntu or a verified project image"
+            help="auto builds a missing CPU cache with billable resources. Use ubuntu to skip or select a verified project image"
             if kind == "cpu"
             else "auto, cuda or a named Google CUDA image",
         )
         p.add_argument("--branch", help="Committed branch of the selected project")
+        p.add_argument(
+            "--tunnel",
+            nargs="?",
+            const=True,
+            help="Start Desktop Commander through an OpenAI tunnel. Use a Secret Manager name or the configured tunnel.secret",
+        )
         source = p.add_mutually_exclusive_group()
         source.add_argument(
             "--bare",
@@ -634,6 +643,7 @@ def dispatch(cli, args):
             args.project = str(repo)
         if args.branch and not args.project:
             cli.error("--branch requires a project")
+        args.tunnel = settings.tunnel_resource(args.tunnel)
         options = getattr(settings, args.kind)
         if args.duration is None:
             limit = options.get("duration", "4h" if args.kind == "cpu" else None)
@@ -727,7 +737,7 @@ def launch(args, cloud, directory):
         if source and args.restore is not None:
             source, saved = restore.prepare(cloud, source, directory, args.restore)
         image, revision, selection = worker.select_image(
-            cloud, args.kind, args.image, source
+            cloud, args.kind, args.image, source, with_tunnel=bool(args.tunnel)
         )
         return source, image, revision, selection, saved
 
@@ -739,8 +749,44 @@ def launch(args, cloud, directory):
             "Checking project and image" if args.project else "Checking the VM image"
         )
         source, image, revision, selection, saved = ready.result()
+    label = worker.tunnel_label(args.tunnel) if args.tunnel else None
+    if label and not args.plan:
+        worker.check_tunnel(cloud, label)
+    if (
+        selection
+        and selection["match"] == "build"
+        and report["ranked"]
+        and not args.plan
+    ):
+        region = report["ranked"][0]["region"]
+        with redirect_stdout(sys.stderr):
+            print(selection["reason"], flush=True)
+            project.build(
+                cloud,
+                selection["project"],
+                source.manifests,
+                source.revision,
+                region,
+                with_tunnel=bool(args.tunnel),
+                nat=req.nat,
+            )
+        image, revision, selection = worker.select_image(
+            cloud,
+            args.kind,
+            selection["expected"],
+            source,
+            with_tunnel=bool(args.tunnel),
+        )
+        if not image or selection["match"] != "exact":
+            raise RuntimeError("Check the verified CPU image or use --image ubuntu.")
+        # Building and testing a cache can outlast the original placement forecast.
+        report = placement(cloud, req)
     req = replace(req, image=image)
-    report["image"] = image or IMAGES[args.kind]
+    report["image"] = (
+        selection["image"]
+        if selection and selection["match"] == "build"
+        else image or IMAGES[args.kind]
+    )
     details = {}
     if saved:
         details["restore"] = saved
@@ -773,6 +819,8 @@ def launch(args, cloud, directory):
         from allocator.leases import NOTICE_SECONDS
 
         details["preemption_notice_seconds"] = NOTICE_SECONDS
+    if args.tunnel:
+        report["tunnel"] = "planned"
     report.update(details)
     if "pricing_error" in report and not (args.plan and args.json):
         print("CPU prices unavailable. " + report["pricing_error"], file=sys.stderr)
@@ -794,6 +842,8 @@ def launch(args, cloud, directory):
         report["repository_id"] = restore.repository_id(
             source.origin, source.name, source.branch
         )
+    if label:
+        report["tunnel_label"] = label
     archive = worker.package(directory, source)
     match = selection["match"]
     if match not in ("exact", "compatible"):
@@ -809,6 +859,8 @@ def launch(args, cloud, directory):
                 f"Lease {path_for(name, lease['owner'])}\nRetire early with allocate release {name}",
                 file=sys.stderr,
             )
+        if label:
+            worker.check_tunnel(cloud, label, lease=lease)
         host = lifecycle.connection(cloud, lease)
         messages = worker.install(
             host,
@@ -819,7 +871,10 @@ def launch(args, cloud, directory):
             and bool(revision or image and "/projects/" + cloud.project + "/" in image),
             match=match,
             verbose=args.verbose,
+            tunnel=args.tunnel,
         )
+        if args.tunnel:
+            details["tunnel"] = "ready"
         if messages:
             details["setup"] = messages
         receipt.emit(args.kind, {**lease, **details}, direct, as_json=args.json)

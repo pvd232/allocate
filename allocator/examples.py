@@ -53,6 +53,7 @@ EXAMPLES = {
             "Preview a specific save from allocate restore --list",
         ),
         ("cpu --plan", "Preview placement and the CPU image choice"),
+        ("cpu --tunnel cpu-tunnel --plan", "Preview a Desktop Commander launch"),
         ("cpu --spot --duration 8h", "Launch for up to eight hours"),
         ("cpu --json", "Launch and print the worker receipt as JSON"),
         (
@@ -78,6 +79,10 @@ EXAMPLES = {
     "gpu": [
         ("gpu --duration 4h --plan", "Preview GPU placement without launching"),
         ("gpu --spot --duration 4h", "Launch a Spot L4 from this checkout"),
+        (
+            "gpu --duration 4h --tunnel gpu-tunnel --plan",
+            "Preview a GPU with Desktop Commander",
+        ),
         ("gpu --restore --duration 4h", "Resume saved work on a new GPU"),
         ("gpu --duration 1h --json", "Launch and print the GPU receipt as JSON"),
         (
@@ -209,6 +214,7 @@ EXAMPLES = {
     ],
     "image inspect": [
         ("image inspect .", "Check compatibility with this checkout"),
+        ("image inspect . --with-tunnel", "Check the Desktop Commander cache"),
         ("image inspect . --branch main", "Compare against committed main"),
         ("image inspect . --json", "Read the image choice for this checkout as JSON"),
         (
@@ -218,6 +224,10 @@ EXAMPLES = {
     ],
     "image build": [
         ("image build . --plan", "Check if a verified build already exists"),
+        (
+            "image build . --with-tunnel --plan",
+            "Preview a CPU image with Desktop Commander",
+        ),
         ("image build . --region us-west4", "Build and verify using temporary VMs"),
         ("image update . --branch main", "Refresh the cache for main"),
     ],

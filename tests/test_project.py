@@ -107,9 +107,11 @@ class ProjectTests(unittest.TestCase):
             {**READY, "labels": {"managed-by": "allocate", "verified": "no"}},
             {**READY, "labels": {"verified": "yes"}},
         ):
-            c.call.return_value = info
+            c.call.return_value = {
+                "items": [dict(info, creationTimestamp="1")] if info else []
+            }
             self.assertIsNone(p.selected(c, "demo"))
-        c.call.return_value = READY
+        c.call.return_value = {"items": [dict(READY, creationTimestamp="1")]}
         self.assertEqual(p.selected(c, "demo"), "image")
         self.assertEqual(
             insert_body(

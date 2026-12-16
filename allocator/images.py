@@ -30,6 +30,11 @@ def parser(group, *, region_name):
             help="Git checkout name, path or repository URL",
         )
         sub.add_argument("--branch", help="Use a committed branch")
+        sub.add_argument(
+            "--with-tunnel",
+            action="store_true",
+            help="Include the Desktop Commander tool cache for this project",
+        )
     build.add_argument(
         "--region",
         type=region_name,
@@ -56,7 +61,7 @@ def eligible(image):
 
 
 def removals(images, name=None):
-    """Allow exact managed names or retain the newest verified image in each family."""
+    """Retain the newest verified image per family and cache variant during pruning."""
     if name is not None:
         for image in images:
             if (
@@ -69,10 +74,10 @@ def removals(images, name=None):
     keep = {}
     targets = []
     for image in images:
-        if (
-            eligible(image)
-            and keep.setdefault(image["family"], image["id"]) != image["id"]
-        ):
+        if not eligible(image):
+            continue
+        variant = (image["family"], image["labels"].get("tunnel") == "yes")
+        if keep.setdefault(variant, image["id"]) != image["id"]:
             targets.append(image)
     return targets
 
@@ -92,8 +97,11 @@ def _from_checkout(cloud, args):
                 source.revision,
                 region,
                 preview=args.plan,
+                with_tunnel=args.with_tunnel,
             )
-        _, _, result = worker.select_image(cloud, "cpu", "auto", source)
+        _, _, result = worker.select_image(
+            cloud, "cpu", "auto", source, with_tunnel=args.with_tunnel
+        )
     if args.json:
         print(json.dumps(result))
     else:
@@ -119,6 +127,8 @@ def run(cloud, args):
             return _from_checkout(cloud, args)
         if args.branch:
             raise ValueError("Use --branch with a Git project")
+        if args.with_tunnel:
+            raise ValueError("Use --with-tunnel with a Git project")
     images = project.inventory(cloud)
     if args.action in ("delete", "prune"):
         name = getattr(args, "name", None)

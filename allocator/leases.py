@@ -72,6 +72,7 @@ def insert_body(
     service_account,
     owner,
     repository_id=None,
+    tunnel_label=None,
     queue_seconds=0,
 ):
     """Build a bounded private VM with an auto-deleted boot disk."""
@@ -116,6 +117,8 @@ def insert_body(
         ],
         "scheduling": scheduling,
     }
+    if tunnel_label:
+        body["labels"]["allocate-tunnel"] = tunnel_label
     if repository_id:
         body["metadata"]["items"].append(
             {"key": "allocate-repository", "value": repository_id}
@@ -186,7 +189,7 @@ def check_lease(record, name, *, project, owner):
         raise RuntimeError("Wrong lease for this project and account")
 
 
-def _matches(resource, name, expected_id):
+def matches_resource(resource, name, expected_id):
     """Compute resource IDs are decimal strings, including on the stored lease."""
     return (
         isinstance(resource, dict)
@@ -212,7 +215,7 @@ def verify(record, vm, disk, *, project, owner):
     """Require the expected project, worker label, lease and disk identities."""
     name = record["name"]
     check_lease(record, name, project=project, owner=owner)
-    if not _matches(vm, name, record.get("id")) or not _matches(
+    if not matches_resource(vm, name, record.get("id")) or not matches_resource(
         disk, name, record.get("disk_id")
     ):
         raise RuntimeError("Instance or disk identity changed, refusing to act")
@@ -258,7 +261,7 @@ def release(cloud, name):
         verify(record, vm, disk, project=cloud.project, owner=owner)
         if record.get("build_source"):
             target = cloud.call(f"{scope}/disks/{name}-target")
-            if not _matches(target, name + "-target", record.get("target_id")):
+            if not matches_resource(target, name + "-target", record.get("target_id")):
                 raise RuntimeError("Image target disk was replaced")
         kind = role(name).upper()
         progress.stage(f"Deleting {kind} in {record['zone']}")
@@ -314,6 +317,7 @@ def admit(cloud, req, report, *, check_cancel=None):
         "build_source": req.build_source,
         "nat": req.nat,
     }
+    tunnel_label = report.get("tunnel_label")
     for field in ("code_project", "branch", "revision", "repository_id"):
         if field in report:
             record[field] = report[field]
@@ -381,6 +385,7 @@ def admit(cloud, req, report, *, check_cancel=None):
             service_account=cloud.service_account,
             owner=record["owner"],
             repository_id=record.get("repository_id"),
+            tunnel_label=tunnel_label,
             queue_seconds=queue_seconds,
         )
         progress.stage(f"Creating {req.kind.upper()} in {zone}")

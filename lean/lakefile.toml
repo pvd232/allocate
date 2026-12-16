@@ -1,9 +1,12 @@
 name = "allocateRelease"
 version = "0.1.0"
-defaultTargets = ["releaseCheck"]
+defaultTargets = ["releaseCheck", "Worker"]
 
 [[lean_lib]]
 name = "Release"
+
+[[lean_lib]]
+name = "Worker"
 
 [[lean_exe]]
 name = "releaseCheck"

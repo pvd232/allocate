@@ -188,6 +188,7 @@ class WorkerAccess(unittest.TestCase):
                 nat="ephemeral",
                 project=None,
                 image=None,
+                tunnel=None,
                 machine=None,
             )
             with (

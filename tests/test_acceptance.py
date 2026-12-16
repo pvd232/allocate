@@ -115,6 +115,7 @@ class Acceptance(unittest.TestCase):
                 "project",
                 "image",
                 "branch",
+                "tunnel",
                 "bare",
                 "restore",
                 "json",

@@ -2,7 +2,7 @@
 
 ## Scope and status
 
-A researcher can request a private Google Cloud worker from an existing Git checkout, run a locked Python environment and keep work across disposable machines using Git and VIPER. The same commands and defaults apply to every project. User-specific launchers, desktop applications, control services and private credentials are outside this product.
+A researcher can request a private Google Cloud worker from an existing Git checkout, run a locked Python environment and keep work across disposable machines using Git and VIPER. The same commands and defaults apply to every project. Users can request a Desktop Commander session with `--tunnel`. The worker reads its restricted runtime key from the selected Secret Manager project at service startup.
 
 The current candidate covers phases 1 through 6. The [onboarding](onboarding.md), [recovery](recovery.md) and [distribution](distribution.md) checklists link each requirement to its positive and negative tests. Phase 7 defines the independent release conditions. A passing source review alone does not authorize a package release.
 
@@ -19,13 +19,15 @@ The current candidate covers phases 1 through 6. The [onboarding](onboarding.md)
 
 An explicit project or a checkout inferred from the current directory selects the same workflow. A bare launch opts out. Neither launch path depends on a project-specific file. Google identity belongs to gcloud, Git identity belongs to Git, dependency versions belong to the committed Python project and lockfile, and artifact storage belongs to VIPER. Allocate settings only specify the choices the user wants to override.
 
-CPU and GPU use the same source transport. Locked environments distinguish an exact cache hit from a compatible image and an incompatible image. Only an exact hit attempts an offline synchronization. A requested incompatible image must fail clearly. Automatic selection may use the base image and must explain why.
+CPU and GPU use the same source transport. Locked environments distinguish an exact cache hit from a compatible image and an incompatible image. An exact hit attempts an offline synchronization. A requested incompatible image must fail clearly. Automatic CPU launches build a missing cache from eligible committed manifests. Plans identify billable builds. Base-image launches and restores skip new builds.
 
 Ordinary launches consume preconfigured infrastructure. They must never grant IAM roles, link billing or modify a shared firewall. Private egress uses the existing ephemeral cleanup workflow unless the operator requires an existing gateway. Deleting a worker must preserve any gateway still needed by another worker. Existing-only mode never assumes ownership.
 
 A receipt identifies the worker, time limit, placement, image decision, network policy and connection method. Project receipts also identify the revision and available environment details. Routine setup logs stay out of the receipt. Failures retain enough detail to diagnose the failed step.
 
 ## Review and release
+
+Run `python3 -B tools/check_worker.py` to compare simulated tunnel reservations and bare CPU image selections with the [Lean proofs](../lean/Worker.lean). The proofs assume a complete inventory for one project and accurate image labels.
 
 Every active requirement has one review block and a named success and rejection case. Bind all active checks to the same source tree. Retain the baseline, patch digest, exact test commands, results and reviewed Git revision. A failed test, an absent observer or a change in reviewed files invalidates the affected evidence. Record human review separately from machine checks. A change in the contract requires a new review of its affected requirements.
 

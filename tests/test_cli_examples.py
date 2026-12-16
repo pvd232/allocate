@@ -16,7 +16,7 @@ from unittest.mock import patch
 from allocator import __version__, lifecycle, onboarding, restore
 from allocator.config import Settings
 from allocator.examples import EXAMPLES
-from allocator.worker import Source
+from allocator.worker import Source, tunnel_label
 
 CLI = Path(__file__).resolve().parents[1] / "allocator/cli.py"
 FAMILY = "allocate-demo-cpu"
@@ -174,6 +174,7 @@ class ExampleInvocations(unittest.TestCase):
         stub("worker.install", [])
         net = {"create": False, "subnet": "default", "nat": "shared"}
         zone = {
+            "region": "us-east4",
             "zone": "us-east4-a",
             "network": net,
             "source": "test",
@@ -447,6 +448,152 @@ class ExampleInvocations(unittest.TestCase):
         self.assertEqual(out.getvalue(), "")
         self.effects["leases.admit"].assert_not_called()
         self.effects["worker.package"].assert_not_called()
+
+    def launch_json(self, *args):
+        with (
+            patch.object(sys, "argv", [str(CLI), *args, "--json"]),
+            redirect_stdout(io.StringIO()) as out,
+            redirect_stderr(io.StringIO()),
+        ):
+            runpy.run_path(str(CLI), run_name="__main__")
+        return json.loads(out.getvalue())
+
+    def test_automatic_cpu_cache(self):
+        """Build on a miss, refresh placement, and consume the verified image."""
+        name = VALUES["IMAGE_NAME"]
+        miss = {
+            "project": "demo",
+            "revision": REVISION,
+            "expected": name,
+            "link": None,
+            "match": "fallback",
+            "reason": "missing",
+        }
+        hit = dict(miss, match="exact", link="images/" + name, image=name)
+        self.effects["project.selection"].side_effect = [miss, miss, hit]
+        plan = self.launch_json("cpu", "--plan")
+        self.assertEqual(plan["image"], name)
+        self.assertEqual(plan["image_selection"]["match"], "build")
+        self.assertIn("charges", plan["image_selection"]["reason"])
+        self.effects["project.build"].assert_not_called()
+        self.effects["leases.admit"].assert_not_called()
+        self.effects["project.build"].side_effect = lambda *a, **kw: print(
+            "builder output"
+        )
+        result = self.launch_json("cpu", "--nat", "existing")
+        self.effects["project.build"].assert_called_once_with(
+            self.cloud,
+            "demo",
+            self.source.manifests,
+            REVISION,
+            "us-east4",
+            with_tunnel=False,
+            nat="existing",
+        )
+        self.assertEqual(self.effects["pricing.placement"].call_count, 3)
+        self.assertEqual(
+            self.effects["leases.admit"].call_args.args[1].image, hit["link"]
+        )
+        self.assertTrue(self.effects["worker.install"].call_args.kwargs["seed"])
+        self.assertEqual(result["image_selection"]["match"], "exact")
+        self.assertNotIn("tunnel", result)
+
+    def test_tunnel_plan_and_activation(self):
+        """The secret reference reaches installation after a private preview."""
+        self.effects["config.resolve"].return_value = replace(
+            self.settings,
+            tunnel_project="secret-project",
+            tunnel_secret="cpu-secret",
+            tunnel_version="2",
+        )
+        preview = self.launch_json("cpu", "--tunnel", "--plan")
+        self.assertEqual(preview["tunnel"], "planned")
+        self.assertNotIn("cpu-secret", json.dumps(preview))
+        self.cloud.call.assert_not_called()
+        self.effects["worker.install"].assert_not_called()
+        for args, secret in [
+            (("cpu", "--bare", "--tunnel"), "cpu-secret"),
+            (("gpu", "--duration", "4h", "--tunnel", "gpu-secret"), "gpu-secret"),
+        ]:
+            with self.subTest(args=args):
+                reference = f"projects/secret-project/secrets/{secret}/versions/2"
+                holder = dict(
+                    self.effects["leases.admit"].return_value,
+                    labels={"allocate-tunnel": tunnel_label(reference)},
+                )
+                self.cloud.call.side_effect = [
+                    {},
+                    {"items": {"zones/us-east4-a": {"instances": [holder]}}},
+                ]
+                receipt = self.launch_json(*args)
+                self.assertEqual(receipt["tunnel"], "ready")
+                self.assertNotIn(secret, json.dumps(receipt))
+                self.assertEqual(
+                    self.effects["worker.install"].call_args.kwargs["tunnel"],
+                    reference,
+                )
+        self.effects["project.build"].assert_not_called()
+
+    def test_tunnel_conflict_during_admission_releases_new_worker(self):
+        self.effects["leases.release"].side_effect = None
+        label = tunnel_label("projects/research-lab/secrets/research/versions/latest")
+        holder = dict(
+            self.effects["leases.admit"].return_value, labels={"allocate-tunnel": label}
+        )
+        self.cloud.call.side_effect = [
+            {},
+            {
+                "items": {"zones/us-east4-a": {"instances": [holder]}},
+                "nextPageToken": "2",
+            },
+            {"items": {"zones/us-east4-b": {"instances": [dict(holder, id="3")]}}},
+        ]
+        with self.assertRaises(SystemExit):
+            self.launch_json("cpu", "--bare", "--tunnel", "research")
+        self.assertEqual(self.cloud.call.call_count, 3)
+        self.effects["leases.release"].assert_called_once_with(
+            self.cloud, VALUES["VM_NAME"]
+        )
+        self.effects["worker.install"].assert_not_called()
+        self.effects["lifecycle.connect"].assert_not_called()
+
+    def test_tunnel_image_build_failure_precedes_admission(self):
+        self.cloud.call.return_value = {}
+        self.effects["project.selection"].return_value = {
+            "project": "demo",
+            "expected": VALUES["IMAGE_NAME"],
+            "revision": REVISION,
+            "link": None,
+            "match": "fallback",
+            "reason": "missing",
+        }
+        self.effects["project.build"].side_effect = RuntimeError(
+            "offline verification failed"
+        )
+        with self.assertRaises(SystemExit):
+            self.launch_json("cpu", "--tunnel", "terminal")
+        self.assertTrue(self.effects["project.build"].call_args.kwargs["with_tunnel"])
+        self.effects["leases.admit"].assert_not_called()
+        self.effects["worker.install"].assert_not_called()
+
+    def test_auto_cache_opt_out_and_restore(self):
+        self.effects["project.selection"].return_value = {
+            "project": "demo",
+            "expected": VALUES["IMAGE_NAME"],
+            "revision": REVISION,
+            "link": None,
+            "match": "fallback",
+            "reason": "missing",
+        }
+        for cmd in [
+            ("cpu", "--image", "ubuntu"),
+            ("cpu", "--bare"),
+            ("cpu", "--restore"),
+            ("gpu", "--duration", "1h"),
+        ]:
+            with self.subTest(cmd=cmd):
+                self.launch_json(*cmd)
+        self.effects["project.build"].assert_not_called()
 
     def test_cache_policy_reaches_installer_and_receipt(self):
         """Implicit and explicit checkouts receive the same image decision."""

@@ -1,4 +1,4 @@
-"""CPU pricing, local SSH observations and conservative distance estimates."""
+"""CPU and GPU pricing, local SSH observations and conservative distance estimates."""
 
 import io
 import json
@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from allocator import cli, latency, locations, pricing, ssh_config
-from allocator.capacity_advisor import Request
+from allocator.capacity_advisor import GPU_MACHINE, Request
 from allocator.config import Settings
 
 EAST = "us-east4"
@@ -123,7 +123,7 @@ class PricedPlacement(unittest.TestCase):
                 pricing,
                 "price_list",
                 return_value={
-                    "prices": {self.req.machine: self.rates},
+                    "prices": {self.req.machine: self.rates, GPU_MACHINE: self.rates},
                     "fetched": 1000,
                 },
             )
@@ -203,12 +203,63 @@ class PricedPlacement(unittest.TestCase):
         self.assertEqual(text.getvalue().count("$0.01000/h"), 2)
         self.assertEqual(len(report["ranked"]), 5)
 
-    def test_pins_and_gpu_launch_skip_billing(self):
+    def test_pins_skip_billing_for_both_worker_types(self):
         self.recent.return_value = {WEST: 180}
-        self.assertEqual(self.order(Request("cpu", "SPOT", 3600, WEST)), [WEST])
-        self.assertEqual(self.plan.call_args.kwargs["regions"], (WEST,))
-        self.assertEqual(self.order(Request("gpu", "SPOT", 3600)), [EAST, WEST])
+        for kind in ("cpu", "gpu"):
+            report = pricing.placement(self.cloud, Request(kind, "SPOT", 3600, WEST))
+            self.assertEqual(self.plan.call_args.kwargs["regions"], (WEST,))
+            self.assertEqual([r["region"] for r in report["ranked"]], [WEST])
+            self.assertEqual("latency_fallback" in report["ranked"][0], kind == "cpu")
         self.prices.assert_not_called()
+
+    def test_gpu_plan_prices_and_groups_without_ssh(self):
+        with patch.object(latency, "annotate", side_effect=AssertionError):
+            for model in ("STANDARD", "FLEX_START"):
+                with self.subTest(model=model):
+                    report = pricing.placement(self.cloud, Request("gpu", model, 28800))
+                    rows = report["ranked"]
+                    self.assertEqual([r["region"] for r in rows], [EAST, MID, WEST])
+                    for row in rows:
+                        self.assertEqual(row["rate_model"], "standard")
+                        self.assertEqual(
+                            row["compute_usd_per_hour"],
+                            self.rates[row["region"]]["standard"],
+                        )
+                    rows.insert(1, dict(rows[0], zone=EAST + "-c", checked_at=42))
+                    with redirect_stdout(io.StringIO()) as out:
+                        cli.show_plan(report)
+                    text = out.getvalue()
+                    self.assertIn("1–2  us-east4-b, us-east4-c", text)
+                    self.assertEqual(text.count("$0.05000/h"), 1)
+                    self.assertEqual("(Standard rate)" in text, model == "FLEX_START")
+                    self.assertNotIn("SSH", text)
+                    self.assertEqual(len(json.loads(json.dumps(report))["ranked"]), 4)
+
+    def test_gpu_spot_table_follows_advisor_for_price_ties(self):
+        self.rates[MID]["spot"] = self.rates[EAST]["spot"]
+        self.recent.return_value = {WEST: 180}
+        req = Request("gpu", "SPOT", 28800)
+        report = pricing.compare(self.cloud, "gpu")
+        self.assertEqual(self.order(req), [WEST, EAST, MID])
+        self.assertEqual([r["region"] for r in report["ranked"]], self.order(req))
+        self.assertEqual(report["ranked"][0]["compute_usd_per_hour"], 0.01)
+        table = pricing.table(report)
+        self.assertLess(table.index(WEST), table.index(EAST))
+        self.assertLess(table.index(EAST), table.index(MID))
+        self.assertNotIn("SSH", table)
+        self.recent.assert_not_called()
+
+    def test_gpu_missing_rate_and_catalog_failure_preserve_capacity(self):
+        self.rates[WEST]["spot"] = math.nan
+        req = Request("gpu", "SPOT", 3600)
+        report = pricing.placement(self.cloud, req)
+        self.assertEqual([r["region"] for r in report["ranked"]], [MID, EAST, WEST])
+        self.assertNotIn("compute_usd_per_hour", report["ranked"][-1])
+        self.prices.side_effect = OSError("offline")
+        report = pricing.placement(self.cloud, req)
+        self.assertEqual(report["pricing_error"], "offline")
+        self.assertEqual([r["region"] for r in report["ranked"]], [EAST, WEST, MID])
+        self.assertFalse(any("compute_usd_per_hour" in r for r in report["ranked"]))
 
     def test_catalog_failure_keeps_eligible_zones_and_latency_groups(self):
         self.prices.side_effect = OSError("offline")

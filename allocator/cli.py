@@ -41,7 +41,7 @@ from allocator.capacity_advisor import Request
 from allocator.cloud import Cloud
 from allocator.examples import AllocateParser, help_rows
 from allocator.leases import IMAGES, admit, path_for, release
-from allocator.pricing import placement
+from allocator.pricing import hourly_label, placement
 
 
 def region_name(value):
@@ -139,8 +139,8 @@ def show_plan(report):
     indent = " " * (rank_width + 4)
     for name, (rank, _, row) in zip(names, groups, strict=True):
         details = []
-        if "compute_usd_per_hour" in row:
-            details.append(f"${row['compute_usd_per_hour']:.5f}/h")
+        if price := hourly_label(row, report["model"]):
+            details.append(price)
         if timing := latency.label(row):
             details.append(f"SSH {timing}")
         if row["obtainability"] is not None:
@@ -328,7 +328,7 @@ def parse_cli(argv):
             type=region_name,
             help="Limit placement to one region. Defaults to US regions ranked by price and SSH latency."
             if kind == "cpu"
-            else "Limit placement to one region (default: East Asia)",
+            else "Limit placement to one region. Defaults to East Asia ranked by price.",
         )
         p.add_argument(
             "--duration",
@@ -363,7 +363,7 @@ def parse_cli(argv):
         p.add_argument(
             "--plan",
             action="store_true",
-            help="Preview placement, image and networking without creating resources",
+            help="Preview placement, compute prices, image and networking without creating resources",
         )
         if kind == "gpu":
             p.add_argument(
@@ -823,7 +823,10 @@ def launch(args, cloud, directory):
         report["tunnel"] = "planned"
     report.update(details)
     if "pricing_error" in report and not (args.plan and args.json):
-        print("CPU prices unavailable. " + report["pricing_error"], file=sys.stderr)
+        print(
+            f"{args.kind.upper()} prices unavailable. {report['pricing_error']}",
+            file=sys.stderr,
+        )
     if args.plan:
         report = locations.annotate(report, worker=bool(lifecycle.local_name()))
         if args.json:

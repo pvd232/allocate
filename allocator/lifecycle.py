@@ -2,7 +2,6 @@
 
 import fcntl
 import json
-import math
 import re
 import socket
 import subprocess
@@ -309,7 +308,7 @@ def _boot_size(vm):
 
 def cost(cloud, targets, duration, *, as_json=False):
     """Print compute and boot disk charges within the requested window."""
-    from .pricing import price_list
+    from .pricing import price_list, rate_model, rate_note, valid_rate
 
     workers = report_rows(cloud, targets, as_json=as_json)
     now = int(time.time())
@@ -335,7 +334,7 @@ def cost(cloud, targets, duration, *, as_json=False):
             continue
         machine = machine.rsplit("/", 1)[-1]
         region = row["zone"].rsplit("-", 1)[0]
-        model = "standard" if row["model"] == "FLEX_START" else row["model"].lower()
+        model = rate_model(row["model"])
         if model not in ("standard", "spot"):
             row["error"] = "Unsupported provisioning model."
             continue
@@ -353,10 +352,7 @@ def cost(cloud, targets, duration, *, as_json=False):
         for row, (machine, region, model), size in pending:
             hourly = rates.get(machine, {}).get(region, {}).get(model)
             monthly = rates.get("pd-balanced", {}).get(region)
-            if not all(
-                isinstance(rate, (int, float)) and math.isfinite(rate) and rate > 0
-                for rate in (hourly, monthly)
-            ):
+            if not valid_rate(hourly) or not valid_rate(monthly):
                 row["error"] = f"Incomplete compute or disk prices in {region}."
                 continue
             row["cost_usd"] = (
@@ -375,7 +371,7 @@ def cost(cloud, targets, duration, *, as_json=False):
                 amount = "<$0.0001" if 0 < usd < 0.0001 else f"~${usd:.4f}"
                 print(
                     f"{label}  {clock(row['elapsed_seconds'])}  {amount}"
-                    + (" (Standard rate)" if row["model"] == "FLEX_START" else "")
+                    + rate_note(row["model"])
                 )
     return _finish(rows, as_json)
 

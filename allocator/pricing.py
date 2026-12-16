@@ -303,6 +303,27 @@ def price_list(cloud, refresh, *, needed=(), disk=True):
     return data
 
 
+def rate_model(model):
+    """Use the Standard list rate as the estimate for Flex-start."""
+    return "standard" if model == "FLEX_START" else model.lower()
+
+
+def valid_rate(value):
+    """Accept only finite, positive numeric catalog rates."""
+    return type(value) in (float, int) and 0 < value < math.inf
+
+
+def rate_note(model):
+    return " (Standard rate)" if model == "FLEX_START" else ""
+
+
+def hourly_label(row, model):
+    """Keep plan and receipt estimates identical."""
+    if "compute_usd_per_hour" not in row:
+        return ""
+    return f"${row['compute_usd_per_hour']:.5f}/h{rate_note(model)}"
+
+
 def compare(cloud, kind, region=None, refresh=False, *, machine_type=None):
     """Compare Spot eligibility and hourly rates for the configured worker shape."""
     progress.stage("Checking Spot regions")
@@ -334,14 +355,15 @@ def compare(cloud, kind, region=None, refresh=False, *, machine_type=None):
 def placement(cloud, req, *, regions=None, refresh=False):
     """Share eligible placements and ranking between previews, launches and Spot."""
     if regions is None:
-        if req.kind == "gpu":
-            return plan(cloud, req)
         regions = (
             (req.region,) if req.region else placement_regions(cloud.settings, req.kind)
         )
+        # A pinned launch has no regional price choice. A Spot comparison
+        # still requests both rates, even for a single region.
         if len(regions) == 1:
             report = plan(cloud, req, regions=regions)
-            latency.annotate(report["ranked"])
+            if req.kind == "cpu":
+                latency.annotate(report["ranked"])
             return report
 
     with ThreadPoolExecutor(max_workers=1) as pool:
@@ -375,24 +397,26 @@ def placement(cloud, req, *, regions=None, refresh=False):
         r: {
             k: v
             for k, v in (rates[r] if isinstance(rates.get(r), dict) else {}).items()
-            if type(v) in (float, int) and 0 < v < math.inf
+            if valid_rate(v)
         }
         for r in regions
     }
+    rows = report.get("ranked", [])
     if req.kind == "cpu":
-        rows = report.get("ranked", [])
         latency.annotate(rows)
-        for row in rows:
-            rate = report["usd_per_hour"][row["region"]].get(req.model.lower())
-            if rate is not None:
-                row["compute_usd_per_hour"] = rate
-        # The advisor has already filtered ineligible zones and ordered ties.
-        rows.sort(
-            key=lambda row: (
-                row.get("latency_fallback", False),
-                row.get("compute_usd_per_hour", math.inf),
-            )
+    model = rate_model(req.model)
+    for row in rows:
+        rate = report["usd_per_hour"][row["region"]].get(model)
+        if rate is not None:
+            row["rate_model"] = model
+            row["compute_usd_per_hour"] = rate
+    # Stable sorting preserves the advisor's order for tied or missing rates.
+    rows.sort(
+        key=lambda row: (
+            row.get("latency_fallback", False),
+            row.get("compute_usd_per_hour", math.inf),
         )
+    )
     return report
 
 
@@ -424,12 +448,13 @@ def table(report):
     def money(value):
         return f"{value:.5f}" if value else "-"
 
-    order = sorted(
-        rates,
-        key=lambda r: (r in report["excluded"], rates[r].get("spot", math.inf), r),
+    order = [r for r in rows if r in rates]
+    order.extend(
+        sorted(
+            rates.keys() - rows.keys(),
+            key=lambda r: (r in report["excluded"], rates[r].get("spot", math.inf), r),
+        )
     )
-    if report["machine"] in CPU_CORES:
-        order = [r for r in rows if r in rates] + [r for r in order if r not in rows]
     for region in order:
         price = rates[region]
         spot, standard = price.get("spot"), price.get("standard")

@@ -37,11 +37,17 @@ ssh gpu
 
 The SSH shortcut lives on the computer that ran Allocate. To connect from another computer, run `allocate ssh cpu` or `allocate ssh gpu` there. For multiple matching workers, supply the full `VM_NAME` shown by `allocate status`. The launch receipt labels this identifier **VM name**.
 
-## How Allocate chooses a CPU
+## How Allocate chooses a zone
 
-Run `allocate spot cpu` to compare eligible regions. Use `allocate cpu --spot --plan` to see the launch order. Both search US regions by default. Set `gcp.regions` to restrict the search or pass `--region us-west4` to pick one region. The preview groups consecutive zones with identical offers. Use `--json` to see individual zones.
+Use `allocate spot cpu` or `allocate spot gpu` to compare Spot and Standard prices. Preview the launch order with `allocate cpu --spot --plan` or `allocate gpu --standard --duration 8h --plan`. CPUs default to US regions and GPUs to East Asia. Set `gcp.regions` to change the search area. A single-region launch or preview skips the price lookup. Use `allocate spot gpu --region asia-east1` to check both rates for one region.
 
-Allocate checks quota, machine availability and networking first. Spot requires at least an hour of forecast availability. Allocate ranks eligible regions by hourly compute price, moving regions above 100 ms to a separate fallback group at the end. Unknown latency carries no penalty. Missing prices sort last within each latency group. If prices are unavailable, capacity advice breaks ties. The displayed rate excludes disks and networking.
+Allocate checks quotas, machine availability and networking. Spot requires at least an hour of forecast availability. Previews and launches rank eligible zones by hourly compute price. Capacity advice breaks ties. Zones with missing prices follow priced zones. If the catalog is unavailable, Allocate keeps the eligible zones in advisor order within each latency group.
+
+GPU prices include the G2 cores, memory and one L4. Flex-start estimates use the Standard rate. Plan prices exclude disks and networking. `allocate cost` includes boot disk charges and uses observed runtime. The preview groups consecutive zones with identical offers. Use `--json` for individual zones and their available `compute_usd_per_hour` and `rate_model` fields.
+
+### CPU latency
+
+Only CPU placement moves regions above 100 ms to a fallback group after all other regions. Unknown latency carries no penalty. Each group follows the same price ranking.
 
 Allocate times five short echoes when verifying an SSH shortcut through IAP. Previews use local readings and never launch probes. The latest median per region expires after 24 hours and applies only to the same machine and time zone reference point. Delete `~/.cache/allocate/ssh-rtt-v1` to reset after a network change.
 

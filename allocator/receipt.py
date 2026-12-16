@@ -3,7 +3,7 @@
 import json
 from datetime import datetime
 
-from . import latency, lifecycle, nomenclature
+from . import latency, lifecycle, nomenclature, pricing
 
 
 def show_selection(selection, *, indent=7, limit=None):
@@ -102,8 +102,8 @@ def emit(kind, lease, direct, *, as_json=False):
         place = attempt["placement"]
         print(f"\nPlacement {number} · {attempt['status']}")
         field("Location", f"{place['region']} · {place['zone']}")
-        if "compute_usd_per_hour" in place:
-            field("Compute", f"${place['compute_usd_per_hour']:.5f}/h")
+        if price := pricing.hourly_label(place, lease["model"]):
+            field("Compute", price)
         if timing := latency.label(place):
             field("SSH round trip", timing)
         field("Source", place["source"])

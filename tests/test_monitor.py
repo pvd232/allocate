@@ -79,6 +79,23 @@ class Monitor(unittest.TestCase):
             self.cloud, False, needed={("e2-standard-2", "us-west4", "spot")}
         )
 
+    def test_gpu_cost_uses_selected_compute_rate_and_actual_disk(self):
+        self.rates["g2-standard-4"] = {"us-west4": {"standard": 0.9, "spot": 0.3}}
+        self.vm.update(
+            name="allocate-gpu-1-2",
+            machineType="machineTypes/g2-standard-4",
+            disks=[{"boot": True, "diskSizeGb": "120"}],
+        )
+        for model, key, hourly in (
+            ("STANDARD", "standard", 0.9),
+            ("FLEX_START", "standard", 0.9),
+            ("SPOT", "spot", 0.3),
+        ):
+            self.vm["scheduling"]["provisioningModel"] = model
+            (cost,) = self.report(lifecycle.cost, 300, targets=["gpu"])
+            self.assertEqual(cost["rate_model"], key)
+            self.assertAlmostEqual(cost["cost_usd"], (hourly + 120 * 0.11 / 730) / 12)
+
     def test_partial_failure(self):
         other = dict(
             self.vm,

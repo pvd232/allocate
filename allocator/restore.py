@@ -53,10 +53,18 @@ def prefix(owner, repository, revision=""):
 def counts(info):
     """Describe save and restore results in the same units."""
     changes, pointers = info["changes"], info["pointers"]
-    return (
+    text = (
         f"{changes} tracked change{'s' if changes != 1 else ''} · "
         f"{pointers} VIPER pointer{'s' if pointers != 1 else ''}"
     )
+    if new := info.get("untracked"):
+        text += f" · {new} untracked file{'s' if new != 1 else ''}"
+    skipped = info.get("skipped", 0)
+    if skipped is None:
+        text += " · untracked files unavailable"
+    elif skipped:
+        text += f" · {skipped} untracked file{'s' if skipped != 1 else ''} skipped"
+    return text
 
 
 def _digest(path):

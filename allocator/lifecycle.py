@@ -753,7 +753,9 @@ def save_one(cloud, vm, *, dry_run=False):
     if message not in (
         "skipped · no project",
         "skipped · clean checkout",
-    ) and not message.startswith("preview · " if dry_run else "saved · "):
+    ) and not message.startswith(
+        "preview · " if dry_run else ("saved · ", "partial · saved · ")
+    ):
         raise RuntimeError(f"Unexpected save response from {name}")
     return message
 
@@ -800,6 +802,10 @@ def save_before_release(cloud, record, name):
     leases.verify(record, vm, disk, project=cloud.project, owner=owner)
     try:
         result = save_one(cloud, dict(vm, zone=record["zone"]))
+        if result.startswith("partial · "):
+            raise RuntimeError(
+                f"{result}. Preserve the remaining files or ignore disposable files before release."
+            )
         if result == "skipped · no project" and record.get("code_project"):
             raise RuntimeError("The worker did not find the expected launch project")
         print(f"{role(name)}  {result}", flush=True)

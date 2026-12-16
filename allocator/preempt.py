@@ -43,7 +43,7 @@ def wait():
             time.sleep(2)
 
 
-def backup(repo, revision, bucket, *, dry_run=False, captured=None):
+def backup(repo, revision, bucket, *, dry_run=False, captured=None, sources=None):
     """Verify the attached identity and bucket before creating an immutable archive."""
     cloud = Cloud()
     progress.stage("Checking the recovery bucket")
@@ -54,7 +54,9 @@ def backup(repo, revision, bucket, *, dry_run=False, captured=None):
     with tempfile.TemporaryDirectory(dir=Path.home()) as tmp:
         directory = Path(tmp)
         progress.stage("Collecting Git changes and VIPER pointers")
-        archive = recovery.snapshot(repo, revision, directory, captured=captured)
+        archive = recovery.snapshot(
+            repo, revision, directory, captured=captured, sources=sources
+        )
         info = json.loads((directory / "revision.json").read_text())
         if info["branch"] != (ROOT / "launch-branch").read_text().strip():
             raise ValueError("Switch back to the launch branch before saving.")
@@ -105,7 +107,8 @@ def backup(repo, revision, bucket, *, dry_run=False, captured=None):
             ).decode()
         ):
             raise RuntimeError(f"Could not verify {target}")
-    return f"saved · {restore.recovery_id(key)} · {counts} · gs://{bucket}"
+    result = f"saved · {restore.recovery_id(key)} · {counts} · gs://{bucket}"
+    return f"partial · {result}" if info.get("skipped", 0) != 0 else result
 
 
 def recovery_inputs(repo):
@@ -120,12 +123,11 @@ def recovery_inputs(repo):
         str(path.relative_to(repo))
         for path in (repo / ".viper/publications").glob("*/operation.json")
     }
-    if recovery.untracked(repo) - pointers.keys() - operations:
-        raise ValueError(
-            "Untracked files would be lost. Run git status on the worker, then "
-            "stage files to keep with git add or ignore files you can discard."
-        )
-    return (recovery.state(repo), pointers), operations
+    return (
+        (recovery.state(repo), pointers),
+        operations,
+        recovery.new_sources(repo, pointers),
+    )
 
 
 def retry_failed(dry_run):
@@ -226,13 +228,17 @@ def save_project(project, *, dry_run=False, spot=False):
             "The launch commit has no VIPER GCS destination. Copy your work before "
             "running allocate release with --no-save."
         )
-    # A user can resolve untracked files and retry. A preemption notice
-    # gives us one chance to upload the recoverable files before shutdown.
+    # Spot preemption allows a single pass before shutdown.
     before = None if spot else recovery_inputs(repo)
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         uploads = pool.submit(publications, repo, dry_run=dry_run)
         saved = backup(
-            repo, rev, name, dry_run=dry_run, captured=before[0] if before else None
+            repo,
+            rev,
+            name,
+            dry_run=dry_run,
+            captured=before[0] if before else None,
+            sources=before[2] if before else None,
         )
         try:
             progress.stage("Checking VIPER publications")
@@ -242,10 +248,14 @@ def save_project(project, *, dry_run=False, spot=False):
                 print(f"VIPER publication check failed. {error}", file=sys.stderr)
                 return saved
             raise RuntimeError(f"{saved} · {error}") from error
-    if not dry_run and not spot and recovery_inputs(repo) != before:
-        raise RuntimeError(
-            "Project changed during save. Pause edits and uploads, then retry."
-        )
+    if not dry_run and before is not None:
+        after = recovery_inputs(repo)
+        if after[:2] != before[:2]:
+            raise RuntimeError(
+                "Project changed during save. Pause edits and uploads, then retry."
+            )
+        if after[2] != before[2] and not saved.startswith("partial · "):
+            saved = f"partial · {saved} · untracked files changed during save"
     return f"{saved} · {result}" if result else saved
 
 

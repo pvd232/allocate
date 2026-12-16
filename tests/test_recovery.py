@@ -191,6 +191,41 @@ class Recovery(unittest.TestCase):
                 files, {p: p.read_bytes() for p in repo.rglob("*") if p.is_file()}
             )
 
+    def test_untracked_sources_restore_without_staging(self):
+        (self.source / "pyproject.toml").write_text('[project]\nname="new"\n')
+        (self.source / "new.py").write_text("source")
+        (self.source / "ignored").write_text("ignored")
+        index = (self.source / ".git/index").read_bytes()
+        archive = self.save()
+        self.assertEqual((self.source / ".git/index").read_bytes(), index)
+        manifests = {}
+        meta = recovery.apply(self.dest, archive, self.base, manifests=manifests)
+        self.assertEqual(meta["untracked"], 2)
+        self.assertEqual(meta["skipped"], 0)
+        self.assertEqual(
+            manifests["pyproject.toml"], (self.source / "pyproject.toml").read_bytes()
+        )
+        self.assertEqual(recovery.untracked(self.dest), {"pyproject.toml", "new.py"})
+        self.assertEqual(git(self.dest, "diff", "--cached"), "")
+
+    def test_large_untracked_patch_cannot_block_tracked_save(self):
+        (self.source / "model").write_text("edit")
+        (self.source / "big.py").write_text("x\n" * 12000)
+        with patch.object(recovery, "LIMIT", 32000):
+            archive = self.save()
+            meta = recovery.apply(self.dest, archive, self.base)
+        self.assertEqual(meta["skipped"], 1)
+        self.assertEqual((self.dest / "model").read_text(), "edit")
+        self.assertFalse((self.dest / "big.py").exists())
+
+    def test_unreadable_untracked_inventory_keeps_tracked_edits(self):
+        (self.source / "model").write_text("edit")
+        with patch.object(recovery, "untracked", side_effect=OSError):
+            archive = self.save()
+        meta = recovery.apply(self.dest, archive, self.base)
+        self.assertIsNone(meta["skipped"])
+        self.assertEqual((self.dest / "model").read_text(), "edit")
+
     def test_reject_conflicts(self):
         self.edits()
         archive = self.save()

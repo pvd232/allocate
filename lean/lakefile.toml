@@ -1,6 +1,6 @@
 name = "allocateRelease"
 version = "0.1.0"
-defaultTargets = ["releaseCheck", "Worker"]
+defaultTargets = ["releaseCheck", "workerCheck"]
 
 [[lean_lib]]
 name = "Release"
@@ -11,3 +11,7 @@ name = "Worker"
 [[lean_exe]]
 name = "releaseCheck"
 root = "Probe"
+
+[[lean_exe]]
+name = "workerCheck"
+root = "WorkerProbe"

@@ -8,9 +8,11 @@ from datetime import UTC, datetime
 from io import StringIO
 from pathlib import Path
 from unittest.mock import Mock, patch
+from urllib.parse import parse_qs, urlsplit
 
-from allocator import leases, pricing, ssh_config
+from allocator import cli, config, leases, pricing, ssh_config
 from allocator import lifecycle as lc
+from allocator.cloud import ApiError
 from allocator.ownership import owner_id
 
 
@@ -84,14 +86,81 @@ class LifecycleTests(unittest.TestCase):
             ),
             dict(owned, labels=dict(owned["labels"], workload="other")),
         ]
-        with patch.object(
-            lc.subprocess, "check_output", return_value=json.dumps(rows)
-        ) as query:
-            self.assertEqual(self.inventory(self.cloud), [owned])
-        args = query.call_args.args[0]
-        self.assertIn(f"--project={self.cloud.project}", args)
-        self.assertIn(f"--account={self.cloud.account}", args)
-        self.assertIn('metadata.items.filter("key~^allocate-owner$")', args[-1])
+        private = {"key": "ssh-keys", "value": "private"}
+        rows[0] = dict(
+            owned,
+            zone="zones/us-west4-b",
+            metadata={
+                "items": [
+                    *owned["metadata"]["items"],
+                    private,
+                ]
+            },
+        )
+        self.cloud.call.side_effect = [
+            {
+                "nextPageToken": "page+2",
+                "items": {"zones/a": {"warning": {"code": "NO_RESULTS_ON_PAGE"}}},
+            },
+            {"items": {"zones/us-west4-b": {"instances": rows}}},
+        ]
+        self.assertEqual(self.inventory(self.cloud), [owned])
+        query = urlsplit(self.cloud.call.call_args.args[0])
+        self.assertEqual(query.path, "/aggregated/instances")
+        args = parse_qs(query.query)
+        self.assertEqual(
+            args["filter"], [f'labels.allocate-owner = "{owner_id(self.cloud)}"']
+        )
+        self.assertEqual(args["pageToken"], ["page+2"])
+        self.assertIn("metadata/items(key,value)", args["fields"][0])
+
+    def test_incomplete_inventory_precedes_alias_or_lease_changes(self):
+        for failure in (
+            ApiError(403, "denied"),
+            {"unreachables": ["zones/z"]},
+            {"warning": {"code": "UNREACHABLE"}},
+            {"items": {"zones/z": {"warning": {"code": "UNREACHABLE"}}}},
+            {"nextPageToken": "next"},
+        ):
+            with (
+                self.subTest(failure=failure),
+                patch.object(lc, "inventory", self.inventory),
+            ):
+                for action in (
+                    lambda: lc.refresh(self.cloud, "cpu", None),
+                    lambda: lc.manage(self.cloud, "release", "cpu", no_save=True),
+                ):
+                    self.cloud.call.side_effect = [
+                        {
+                            "items": {"zones/a": {"instances": [self.vm]}},
+                            "nextPageToken": "next",
+                        },
+                        failure,
+                    ]
+                    with self.assertRaisesRegex(
+                        (ValueError, RuntimeError), "compute.instances.list|inventory"
+                    ):
+                        action()
+        self.alias.assert_not_called()
+
+    def test_denied_monitoring_is_a_cli_error(self):
+        self.cloud.call.side_effect = ApiError(403, "access denied")
+        for command in (["time", "cpu"], ["status"], ["cost", "cpu"]):
+            with (
+                self.subTest(command=command),
+                patch.object(lc, "inventory", self.inventory),
+                patch.object(cli, "Cloud", return_value=self.cloud),
+                patch.object(config, "resolve"),
+                patch.object(cli.sys, "argv", ["allocate", *command, "--json"]),
+                patch.object(cli.os, "umask"),
+                redirect_stdout(StringIO()) as output,
+                self.assertRaises(SystemExit) as raised,
+            ):
+                cli.entrypoint()
+            self.assertEqual(raised.exception.code, 1)
+            self.assertIn(
+                "compute.instances.list", json.loads(output.getvalue())["error"]
+            )
 
     def test_read_only_ssh_refresh_uses_current_client(self):
         with patch.object(lc, "connection") as establish:

@@ -46,11 +46,16 @@ class Ownership(unittest.TestCase):
             first, second = pool.map(self.launch, [self.alice, self.bob])
         self.assertEqual(first["name"], second["name"])
         self.assertNotEqual(first["owner"], second["owner"])
-        rows = json.dumps([self.alice.vm, self.bob.vm])
-        with patch.object(lifecycle.subprocess, "check_output", return_value=rows):
+        rows = [self.alice.vm, self.bob.vm]
+        with patch.object(lifecycle, "instances", return_value=rows):
             for cloud, record in ((self.alice, first), (self.bob, second)):
                 vm = lifecycle.select(cloud, "cpu")
-                self.assertEqual(vm, cloud.vm)
+                self.assertEqual(vm["id"], cloud.vm["id"])
+                self.assertEqual(vm["zone"], cloud.vm["zone"])
+                self.assertEqual(
+                    vm["metadata"]["items"],
+                    [{"key": "allocate-owner", "value": record["owner"]}],
+                )
                 self.assertEqual(vm["labels"]["allocate-owner"], record["owner"])
                 self.assertEqual(lifecycle.local(cloud, vm), record)
         leases.release(self.alice, first["name"])
@@ -71,12 +76,12 @@ class Ownership(unittest.TestCase):
     def test_reject_foreign(self):
         record = self.launch(self.alice)
         name = record["name"]
-        rows = json.dumps([self.alice.vm])
+        rows = [self.alice.vm]
         foreign = leases.path_for(name, owner_id(self.bob))
         foreign.parent.mkdir()
         foreign.write_text(json.dumps(record))
         with (
-            patch.object(lifecycle.subprocess, "check_output", return_value=rows),
+            patch.object(lifecycle, "instances", return_value=rows),
             patch.object(lifecycle, "connect") as connect,
             patch.object(lifecycle, "save_one") as save,
             patch.object(self.bob, "call") as call,
@@ -107,9 +112,9 @@ class Ownership(unittest.TestCase):
             with (
                 self.subTest(metadata=attributes),
                 patch.object(
-                    lifecycle.subprocess,
-                    "check_output",
-                    return_value=json.dumps([dict(vm, metadata=attributes)]),
+                    lifecycle,
+                    "instances",
+                    return_value=[dict(vm, metadata=attributes)],
                 ),
                 patch.object(lifecycle, "connect") as connect,
                 patch.object(lifecycle, "save_one") as save,
@@ -196,9 +201,9 @@ class Ownership(unittest.TestCase):
                 self.subTest(key=key),
                 patch.dict(target, {key: value}),
                 patch.object(
-                    lifecycle.subprocess,
-                    "check_output",
-                    return_value=json.dumps([self.alice.vm]),
+                    lifecycle,
+                    "instances",
+                    return_value=[self.alice.vm],
                 ),
                 self.assertRaisesRegex(
                     RuntimeError, "identity changed|No matching local lease"

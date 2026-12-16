@@ -27,7 +27,7 @@ A receipt identifies the worker, time limit, placement, image decision, network 
 
 ## Review and release
 
-Run `python3 -B tools/check_worker.py` to compare simulated tunnel reservations and bare CPU image selections with the [Lean proofs](../lean/Worker.lean). The proofs assume a complete inventory for one project and accurate image labels.
+Run `python3 -B tools/check_worker.py` to compare administrator setup, VM discovery, tunnel reservations and bare CPU image selection with the [Lean model](../lean/Worker.lean). The model checks the planned role and binding, requires a complete sequence of inventory pages and treats access failures as errors. It assumes accurate provider responses and image labels. Run `allocate doctor gcp` on the worker to verify effective inventory access.
 
 Every active requirement has one review block and a named success and rejection case. Bind all active checks to the same source tree. Retain the baseline, patch digest, exact test commands, results and reviewed Git revision. A failed test, an absent observer or a change in reviewed files invalidates the affected evidence. Record human review separately from machine checks. A change in the contract requires a new review of its affected requirements.
 

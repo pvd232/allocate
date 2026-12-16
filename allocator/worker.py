@@ -288,6 +288,7 @@ def select_image(cloud, kind, choice, source=None, *, with_tunnel=False):
 # neighboring distributions nor extra files in the package travel to the VM.
 _MODULES = (
     "__init__",
+    "autosave",
     "capacity_advisor",
     "cli",
     "cloud",
@@ -370,6 +371,7 @@ def install(host, archive, source, *, cloud, seed, match, verbose=False, tunnel=
             source.user_name,
             source.user_email,
             match,
+            str(int(bool(source.bucket))),
         ]
     command = (
         f'set -eu; test "$(hostname -s)" = {shlex.quote(vm["name"])}; '

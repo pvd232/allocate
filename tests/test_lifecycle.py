@@ -403,6 +403,23 @@ class LifecycleTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "release cancelled"):
                 lc.save_before_release(self.cloud, record, name)
 
+    def test_partial_save_is_returned_but_blocks_deletion(self):
+        name = self.vm["name"]
+        disk = {"name": name, "id": "22", "selfLink": "disk"}
+        partial = "partial · saved · sample · 1 untracked file skipped"
+        with (
+            patch.object(leases, "resources", return_value=(self.vm, disk)),
+            patch.object(lc, "ssh_route", return_value=(["ssh"], [])),
+            patch.object(
+                lc.subprocess, "run", return_value=Mock(returncode=0, stdout=partial)
+            ),
+            patch.object(leases, "release") as delete,
+        ):
+            self.assertEqual(lc.save_one(self.cloud, self.vm), partial)
+            with self.assertRaisesRegex(RuntimeError, "release cancelled.*partial"):
+                lc.manage(self.cloud, "release", name)
+            delete.assert_not_called()
+
     def test_failed_save_prevents_deletion_unless_explicitly_skipped(self):
         name = self.vm["name"]
         disk = {"name": name, "id": "22", "selfLink": "disk"}

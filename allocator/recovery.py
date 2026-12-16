@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import tarfile
@@ -20,6 +21,21 @@ POINTER = re.compile(r"\.viper/pointers/versions/[a-f0-9]{64}\.sha256")
 DIGEST = re.compile(rb"[a-f0-9]{64}\n?")
 OID = re.compile(r"[a-f0-9]{40}(?:[a-f0-9]{24})?")
 DIFF = ("diff", "--no-ext-diff", "--no-textconv", "--no-renames")
+PATCH = (*DIFF, "--binary", "--no-color", "--src-prefix=a/", "--dst-prefix=b/")
+SOURCE_SUFFIX = re.compile(
+    r"\.(?:py|pyi|ipynb|lean|sh|bash|zsh|r|jl|rs|c|h|cpp|hpp|cu|go|java|kt|swift|"
+    r"js|jsx|ts|tsx|css|html|sql|lua|rb|scala|tex|md|rst|txt|toml|yaml|yml)",
+    re.IGNORECASE,
+)
+PRIVATE_NAME = re.compile(
+    r"credential|password|passwd|secret|private|api[_.-]?key|tokens?(?:[./_-]|$)|id_rsa",
+    re.IGNORECASE,
+)
+PRIVATE_DATA = re.compile(
+    rb"-----BEGIN [^-]*PRIVATE KEY-----|(?:password|secret|token|api[_-]?key|private_key)[\"']?\s*[:=]\s*[\"']?[^\s\"']+"
+    rb"|github_pat_|gh[pousr]_[A-Za-z0-9]{20}|sk-[A-Za-z0-9_-]{20}|AKIA[A-Z0-9]{16}",
+    re.IGNORECASE,
+)
 
 
 def _git(repo, *args, data=None, env=None):
@@ -90,6 +106,86 @@ def untracked(repo):
     return {os.fsdecode(name) for name in names.split(b"\0") if name}
 
 
+def _read_source(repo, name, budget):
+    """Read an ordinary source file without following links or opening a device."""
+    path = Path(name)
+    if (
+        path.is_absolute()
+        or any(part.startswith(".") for part in path.parts)
+        or PRIVATE_NAME.search(name)
+        or (
+            not SOURCE_SUFFIX.fullmatch(path.suffix)
+            and path.name not in {"Makefile", "Dockerfile", "README", "LICENSE"}
+        )
+    ):
+        return None
+    parent = os.open(repo, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for part in path.parts[:-1]:
+            child = os.open(part, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+            os.close(parent)
+            parent = child
+        info = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_nlink != 1
+            or info.st_size > budget
+        ):
+            return None
+        fd = os.open(
+            path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent
+        )
+        with os.fdopen(fd, "rb") as src:
+            if not os.path.samestat(info, os.fstat(fd)):
+                return None
+            data = src.read(info.st_size + 1)
+    finally:
+        os.close(parent)
+    if len(data) != info.st_size or b"\0" in data or PRIVATE_DATA.search(data):
+        return None
+    return data, bool(info.st_mode & stat.S_IXUSR)
+
+
+def new_sources(repo, hashes):
+    """Keep untracked source separate from the user's index and VIPER state."""
+    files = {}
+    budget = LIMIT
+    try:
+        names = untracked(repo) - hashes.keys()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return files, None
+    skipped = 0
+    for name in sorted(names):
+        if re.fullmatch(r"\.viper/publications/[^/]+/operation\.json", name):
+            continue
+        try:
+            item = _read_source(repo, name, budget)
+        except (OSError, ValueError):
+            item = None
+        if item is None:
+            skipped += 1
+        else:
+            files[name] = item
+            budget -= len(item[0])
+    return files, skipped
+
+
+def _new_patch(files, head):
+    """Encode additions against an empty temporary repository, never the live index."""
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        algorithm = "sha1" if len(head) == 40 else "sha256"
+        _git(root, "init", "--quiet", "--template=", "--object-format=" + algorithm)
+        for name, (data, executable) in files.items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("xb") as out:
+                out.write(data)
+            path.chmod(0o700 if executable else 0o600)
+        _git(root, "add", "--force", "--all")
+        return _git(root, *PATCH, "--cached", "--")
+
+
 def _changes(repo, base, *tree, env=None):
     """Reject changes that could redirect an install outside the checkout."""
     raw = _git(repo, *DIFF, "--raw", "-z", base, *tree, "--", env=env)
@@ -131,9 +227,8 @@ def state(repo):
     branch = _branch(repo)
     head = _git(repo, "rev-parse", "HEAD").decode().strip()
     check_index(repo)
-    diff = (*DIFF, "--binary", "--no-color", "--src-prefix=a/", "--dst-prefix=b/")
-    staged = _git(repo, *diff, "--cached", head, "--")
-    working = _git(repo, *diff, "--")
+    staged = _git(repo, *PATCH, "--cached", head, "--")
+    working = _git(repo, *PATCH, "--")
     if len(staged) + len(working) > LIMIT:
         raise ValueError("Recovery changes exceed 64 MiB")
     return branch, head, staged, working
@@ -159,20 +254,24 @@ def _digests(files):
     return {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
 
 
-def snapshot(repo: Path, revision: str, directory: Path, *, captured=None) -> Path:
+def snapshot(
+    repo: Path, revision: str, directory: Path, *, captured=None, sources=None
+) -> Path:
     """Save commits since launch and tracked edits without changing the index."""
     if not OID.fullmatch(revision):
         raise ValueError("Invalid launch revision")
     (branch, head, staged, working), hashes = captured or (state(repo), pointers(repo))
+    new, skipped = sources if sources is not None else new_sources(repo, hashes)
     entries = hashes.copy()
     changed = len(_changes(repo, revision))
     files = {}
     for name in MANIFESTS:
         path = repo / name
-        if path.is_symlink():
-            raise ValueError(f"Expected a regular file for {name}")
-        if path.is_file() and _git(repo, "ls-files", "--", name):
-            files[name] = path.read_bytes()
+        if _git(repo, "ls-files", "--", name):
+            if path.is_symlink():
+                raise ValueError(f"Expected a regular file for {name}")
+            if path.is_file():
+                files[name] = path.read_bytes()
     metadata = {
         "format": 1,
         "branch": branch,
@@ -182,9 +281,6 @@ def snapshot(repo: Path, revision: str, directory: Path, *, captured=None) -> Pa
         "pointers": len(entries),
         "manifests": _digests(files),
     }
-    entries["revision.json"] = json.dumps(metadata).encode()
-    (directory / "revision.json").write_bytes(entries["revision.json"])
-    entries["tracked.patch"] = working
     if staged:
         entries["staged.patch"] = staged
     if head != revision:
@@ -201,7 +297,37 @@ def snapshot(repo: Path, revision: str, directory: Path, *, captured=None) -> Pa
         if bundle.stat().st_size > LIMIT:
             raise ValueError("Recovery commits exceed 64 MiB")
         entries[bundle.name] = bundle.read_bytes()
+    if new:
+        try:
+            patch = _new_patch(new, head)
+            manifests = files | {
+                name: new[name][0] for name in MANIFESTS if name in new
+            }
+            return _archive(
+                repo,
+                directory,
+                dict(
+                    metadata,
+                    untracked=len(new),
+                    skipped=skipped,
+                    manifests=_digests(manifests),
+                ),
+                entries,
+                working + patch,
+            )
+        except (OSError, ValueError, subprocess.SubprocessError):
+            # Size, path conflicts or unsupported additions must never cost the
+            # worker its independently recoverable tracked edits.
+            if skipped is not None:
+                skipped += len(new)
+    return _archive(repo, directory, dict(metadata, skipped=skipped), entries, working)
+
+
+def _archive(repo, directory, metadata, entries, working):
     archive = directory / "recovery.tar.gz"
+    entries["revision.json"] = json.dumps(metadata).encode()
+    (directory / "revision.json").write_bytes(entries["revision.json"])
+    entries["tracked.patch"] = working
     with tarfile.open(archive, "w:gz", compresslevel=1) as out:
         for name, data in sorted(entries.items()):
             member = tarfile.TarInfo(name)
@@ -210,7 +336,7 @@ def snapshot(repo: Path, revision: str, directory: Path, *, captured=None) -> Pa
         if out.offset + tarfile.RECORDSIZE > LIMIT:
             raise ValueError("Recovery archive exceeds 64 MiB")
     # A save can be the last copy of this worker. Replay its actual archive first.
-    _replay(repo, archive, revision, isolated=True, checkout=False)
+    _replay(repo, archive, metadata["base"], isolated=True, checkout=False)
     return archive
 
 

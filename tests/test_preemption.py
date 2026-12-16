@@ -18,19 +18,7 @@ class Preemption(WorkerCase):
         path.write_text("f" * 64)
         return path
 
-    def test_spot_saves_tracked_work(self):
-        """Keep a usable archive even when shutdown interrupts artifact publishing."""
-        client = self._recovery_client()
-        archive = self.root / "saved.tar.gz"
-        checkout = self.root / "fresh"
-        git(self.root, "clone", "-q", self.repo, checkout)
-        (self.repo / "file").write_text("new commit\n")
-        git(self.repo, "commit", "-qam", "Unpublished")
-        (self.repo / "file").write_text("edited\n")
-        (self.repo / "new").write_bytes(b"\0new")
-        git(self.repo, "add", "new")
-        (self.repo / "private").write_text("untracked secret")
-        pointer = self.pointer()
+    def upload_to(self, archive, client):
         run = subprocess.run
 
         def upload(args, **kwargs):
@@ -46,8 +34,26 @@ class Preemption(WorkerCase):
             }
             return subprocess.CompletedProcess(args, 0)
 
+        return upload
+
+    def test_spot_saves_tracked_work(self):
+        """Keep a usable archive even when shutdown interrupts artifact publishing."""
+        client = self._recovery_client()
+        archive = self.root / "saved.tar.gz"
+        checkout = self.root / "fresh"
+        git(self.root, "clone", "-q", self.repo, checkout)
+        (self.repo / "file").write_text("new commit\n")
+        git(self.repo, "commit", "-qam", "Unpublished")
+        (self.repo / "file").write_text("edited\n")
+        (self.repo / "new").write_bytes(b"\0new")
+        git(self.repo, "add", "new")
+        (self.repo / "private").write_text("untracked secret")
+        (self.repo / "research.py").write_text("result = 2")
+        pointer = self.pointer()
         with (
-            patch.object(preempt.subprocess, "run", side_effect=upload),
+            patch.object(
+                preempt.subprocess, "run", side_effect=self.upload_to(archive, client)
+            ),
             patch.object(preempt, "publications", side_effect=RuntimeError("pending")),
             redirect_stdout(io.StringIO()) as output,
             redirect_stderr(io.StringIO()) as errors,
@@ -67,20 +73,60 @@ class Preemption(WorkerCase):
             pointer.read_bytes(),
         )
         self.assertFalse((checkout / "private").exists())
+        self.assertEqual((checkout / "research.py").read_text(), "result = 2")
 
-    def test_reject_untracked(self):
-        """Reject ordinary untracked files until staged or explicitly ignored."""
+    def test_untracked_source_round_trip(self):
+        client = self._recovery_client()
+        checkout = self.root / "fresh"
+        git(self.root, "clone", "-q", self.repo, checkout)
+        (self.repo / "file").write_text("staged")
+        git(self.repo, "add", "file")
+        (self.repo / "file").write_text("working")
+        (self.repo / "src").mkdir()
+        code = self.repo / "src/new job.py"
+        code.write_bytes(b"print(42)\n")
+        code.chmod(0o755)
         self.pointer()
-        (self.repo / "private").write_text("do not transfer")
-        with patch.object(preempt, "backup", return_value="saved") as backup:
-            for preview in (True, False):
-                with self.assertRaisesRegex(ValueError, "git add"):
-                    preempt.save_here(dry_run=preview)
-            backup.assert_not_called()
-            (self.repo / ".git/info/exclude").write_text("private\n")
-            (self.repo / "new").touch()
-            git(self.repo, "add", "new")
-            self.assertEqual(preempt.save_here(), "saved")
+        before = recovery.state(self.repo)
+        preview = preempt.save_here(dry_run=True)
+        self.assertIn("1 untracked file", preview)
+        self.assertNotIn("skipped", preview)
+        (self.repo / ".env").write_text("do not transfer")
+        (self.repo / "private.py").write_text("do not transfer")
+        (self.repo / "config.yaml").write_text("password: example")
+        (self.repo / ".git/info/exclude").write_text("ignored.py\n")
+        (self.repo / "ignored.py").write_text("do not transfer")
+        (self.repo / "outside.py").symlink_to(self.root / "launch-project")
+        (self.repo / "raw.py").write_bytes(b"\0binary")
+        archive = self.root / "verified.tar.gz"
+        with patch.object(
+            preempt.subprocess, "run", side_effect=self.upload_to(archive, client)
+        ):
+            message = preempt.save_here()
+        self.assertTrue(message.startswith("partial · saved · "), message)
+        self.assertIn("1 untracked file · 5 untracked files skipped", message)
+        self.assertEqual(recovery.state(self.repo), before)
+        recovery.apply(checkout, archive, self.revision)
+        self.assertEqual(recovery.state(checkout), before)
+        self.assertEqual(recovery.pointers(checkout), recovery.pointers(self.repo))
+        self.assertEqual((checkout / "src/new job.py").read_bytes(), code.read_bytes())
+        self.assertTrue((checkout / "src/new job.py").stat().st_mode & 0o100)
+        self.assertEqual(
+            recovery.untracked(checkout) - recovery.pointers(checkout).keys(),
+            {"src/new job.py"},
+        )
+
+    def test_changed_untracked_source_reports_partial(self):
+        path = self.repo / "draft.py"
+        path.write_text("first")
+
+        def upload(*args, **kwargs):
+            self.assertEqual(kwargs["sources"][0]["draft.py"][0], b"first")
+            path.write_text("second")
+            return "saved · verified"
+
+        with patch.object(preempt, "backup", side_effect=upload):
+            self.assertIn("partial · saved · verified", preempt.save_here())
 
     def test_reject_edits_during_upload(self):
         """Edits to existing paths matter even if the set of paths stays constant."""

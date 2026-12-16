@@ -177,7 +177,7 @@ On the VM, find your checkout with `ls ~/projects`. Open it with `cd ~/projects/
 
 ## 5. Finish on the launching computer
 
-If you edited files, stage new ones you want to keep with `git add`. VIPER recovery saves tracked changes and valid pointers. Copy ignored files or work without recovery somewhere safe first.
+Run `allocate save --plan` on the worker to check for skipped files. Recovery includes tracked edits, eligible new source files and valid VIPER pointers. Copy ignored files or work without recovery somewhere safe first.
 
 Run `exit` in SSH. In your original terminal, check which CPU you are about to release.
 

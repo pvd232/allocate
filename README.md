@@ -157,7 +157,9 @@ allocate restore --plan
 allocate restore
 ```
 
-Recovery keeps unpublished commits on the launch branch, staged and unstaged edits, and VIPER pointers. **Stage new files you want to keep** with `git add`. Ordinary saves and release stop for untracked files. Git-ignored files stay on the worker and disappear with it. A Spot notice triggers a best-effort save of tracked work and valid pointers. Save important progress regularly.
+With a committed VIPER GCS bucket, the worker runs `allocate save` **30 minutes and 5 minutes before lease expiry**, even while your laptop is offline. An earlier failure leaves the second attempt scheduled. Check `allocate restore --list` for completed uploads.
+
+Recovery keeps unpublished commits on the launch branch, staged and unstaged edits, eligible untracked source files and VIPER pointers. New source files restore as untracked. A skipped file leaves the rest of the save intact. Check `allocate save --plan` on the worker for counts. A partial save prevents automatic deletion by `allocate release`. Lease expiry still deletes the VM.
 
 If a release stops, the worker can still incur charges. Resolve the reported problem and retry. Use `--no-save` only after preserving your work elsewhere. Read the [recovery checklist](docs/recovery.md) for limits, storage permissions and troubleshooting.
 

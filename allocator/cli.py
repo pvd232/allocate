@@ -400,7 +400,7 @@ def parse_cli(argv):
         help="Print zone details and hourly USD rates as JSON",
     )
     for action, description in (
-        ("save", "Save tracked changes and VIPER pointers while the VM runs"),
+        ("save", "Save Git edits, new source files and VIPER pointers"),
         ("status", "Show VM state and remaining runtime"),
         ("time", "Show time left on each VM"),
         ("cost", "Estimate compute and boot disk cost in USD"),

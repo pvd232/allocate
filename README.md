@@ -37,6 +37,17 @@ ssh gpu
 
 The SSH shortcut lives on the computer that ran Allocate. To connect from another computer, run `allocate ssh cpu` or `allocate ssh gpu` there. For multiple matching workers, supply the full `VM_NAME` shown by `allocate status`. The launch receipt labels this identifier **VM name**.
 
+### Git access over SSH
+
+Agent forwarding defaults to off. To use your local SSH agent on trusted CPU and GPU workers, add the following to `~/.config/allocate/config.toml`. Only the launching user's configuration can enable forwarding.
+
+```toml
+[ssh]
+forward_agent = true
+```
+
+New launches pick up the setting automatically. For a running worker, refresh its alias with `allocate ssh cpu` or `allocate ssh gpu` and reconnect. While the session is open, the worker can request signatures from your agent. Private keys stay on your computer. Use `ssh -a cpu` or `ssh -a gpu` to disable forwarding for one connection.
+
 ## How Allocate chooses a zone
 
 Use `allocate spot cpu` or `allocate spot gpu` to compare Spot and Standard prices. Preview the launch order with `allocate cpu --spot --plan` or `allocate gpu --standard --duration 8h --plan`. CPUs default to US regions and GPUs to East Asia. Set `gcp.regions` to change the search area. A single-region launch or preview skips the price lookup. Use `allocate spot gpu --region asia-east1` to check both rates for one region.

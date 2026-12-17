@@ -461,28 +461,31 @@ class ExampleInvocations(unittest.TestCase):
     def test_github_name_precedes_checkout_for_cpu_and_gpu(self):
         url = "git@github.com:owner/viper.git"
         for kind in ("cpu", "gpu"):
-            with (
-                self.subTest(kind=kind),
-                patch(
-                    "allocator.git_access.github_project", return_value=url
-                ) as lookup,
-            ):
-                self.launch_json(
-                    kind,
-                    "viper",
-                    "--branch",
-                    "topic",
-                    "--duration",
-                    "16h",
-                    "--spot",
-                    "--plan",
-                )
-                lookup.assert_called_once_with("viper")
-                self.effects["onboarding.repository"].assert_called_with(url)
-                self.assertEqual(
-                    self.effects["worker.prepare"].call_args.args[:2], (url, "topic")
-                )
-                self.effects["leases.admit"].assert_not_called()
+            for preview in (True, False):
+                with (
+                    self.subTest(kind=kind, preview=preview),
+                    patch(
+                        "allocator.git_access.github_project", return_value=url
+                    ) as lookup,
+                ):
+                    admit = self.effects["leases.admit"]
+                    admit.reset_mock()
+                    self.launch_json(
+                        kind,
+                        "viper",
+                        "--branch",
+                        "topic",
+                        "--duration",
+                        "16h",
+                        "--spot",
+                        *(["--plan"] if preview else []),
+                    )
+                    lookup.assert_called_once_with("viper")
+                    self.effects["onboarding.repository"].assert_called_with(url)
+                    call = self.effects["worker.prepare"].call_args
+                    self.assertEqual(call.args[:2], (url, "topic"))
+                    self.assertIs(call.kwargs["bundle"], not preview)
+                    self.assertEqual(admit.call_count, int(not preview))
 
     def test_automatic_cpu_cache(self):
         """Build on a miss, refresh placement, and consume the verified image."""

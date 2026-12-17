@@ -394,6 +394,7 @@ def connect(cloud, vm, *, announce=True, ready=False):
         project=cloud.project,
         account=cloud.account,
         zone=vm["zone"],
+        forward_agent=cloud.settings.ssh_forward_agent,
     )
     if announce:
         print(f"Connect to {vm['name']} with\nssh {short}", file=sys.stderr)

@@ -81,7 +81,7 @@ def update(config, block, short, *, project, account, released=None):
     return prefix + block + config[pos:]
 
 
-def alias(vm, instance_id, *, short, project, account, zone):
+def alias(vm, instance_id, *, short, project, account, zone, forward_agent=False):
     """Build an IAP alias only after gcloud has verified the worker host key."""
     if role(vm) != short or not re.fullmatch(r"[0-9]+", instance_id or ""):
         raise ValueError(f"Unexpected {short} VM name or GCP instance ID.")
@@ -122,7 +122,7 @@ def alias(vm, instance_id, *, short, project, account, zone):
     HostKeyAlias {host}
     User {user}
     StrictHostKeyChecking yes
-    ForwardAgent no
+    ForwardAgent {"yes" if forward_agent is True else "no"}
     IdentityFile ~/.ssh/google_compute_engine
     IdentitiesOnly yes
     UserKnownHostsFile ~/.ssh/google_compute_known_hosts
@@ -182,11 +182,27 @@ def _verify(command, vm, short, zone):
 
 
 def sync(
-    short, vm=None, instance_id=None, *, project, account, zone=None, released=None
+    short,
+    vm=None,
+    instance_id=None,
+    *,
+    project,
+    account,
+    zone=None,
+    released=None,
+    forward_agent=False,
 ):
     """Verify a candidate SSH configuration and install it under a directory lock."""
     block = (
-        alias(vm, instance_id, short=short, project=project, account=account, zone=zone)
+        alias(
+            vm,
+            instance_id,
+            short=short,
+            project=project,
+            account=account,
+            zone=zone,
+            forward_agent=forward_agent,
+        )
         if vm
         else ""
     )

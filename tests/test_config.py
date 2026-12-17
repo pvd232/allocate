@@ -32,6 +32,19 @@ class ConfigTests(unittest.TestCase):
         self.response = self.http.return_value.__enter__.return_value
         self.response.read.return_value = b'{"status":"DONE"}'
 
+    def test_ssh_forwarding_is_a_local_user_choice(self):
+        self.assertFalse(config.resolve().ssh_forward_agent)
+        self.user.write_text("[ssh]\nforward_agent = true\n")
+        settings = config.resolve(repository=self.repo)
+        self.assertTrue(settings.ssh_forward_agent)
+        self.assertNotIn("forward_agent", config.render_for_worker(settings))
+        self.local.write_text("[ssh]\nforward_agent = true\n")
+        with self.assertRaisesRegex(ValueError, "config.toml"):
+            config.resolve(repository=self.repo)
+        self.user.write_text('[ssh]\nforward_agent = "true"\n')
+        with self.assertRaisesRegex(TypeError, "boolean"):
+            config.resolve()
+
     def test_defaults_and_active_context(self):
         settings = config.resolve()
         self.assertEqual(settings.project, "active-project")

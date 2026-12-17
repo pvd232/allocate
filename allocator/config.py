@@ -2,7 +2,7 @@
 
 Use [gcp], [network], [github], [environment], [cpu] and [gpu] tables in
 ~/.config/allocate/config.toml or the selected repository's allocate.toml.
-Settings merge field by field. Set [tunnel] in the user file. A worker keeps its own Google identity.
+Settings merge field by field. Set [ssh] and [tunnel] in the user file. A worker keeps its own Google identity.
 """
 
 import json
@@ -28,6 +28,7 @@ class Settings:
     cpu: dict = field(default_factory=dict)
     gpu: dict = field(default_factory=dict)
     github_account: str | None = None
+    ssh_forward_agent: bool = False
     tunnel_project: str | None = None
     tunnel_secret: str | None = None
     tunnel_version: str = "latest"
@@ -45,6 +46,8 @@ class Settings:
             ):
                 continue
             _validate(key, value, pattern)
+        if not isinstance(self.ssh_forward_agent, bool):
+            raise TypeError("Expected a boolean for ssh.forward_agent")
         if not isinstance(self.regions, tuple):
             raise TypeError("Expected a tuple of regions")
         for region in self.regions:
@@ -159,6 +162,7 @@ _SECTIONS = {
     "gcp": ("project", "account", "service_account", "workflow_region", "regions"),
     "network": ("nat",),
     "github": ("account",),
+    "ssh": ("forward_agent",),
     "tunnel": ("project", "secret", "version"),
     "environment": ("image",),
 }
@@ -180,8 +184,8 @@ def _read(path, *, user=False):
             raise ValueError(
                 f"Expected a supported settings table for {section} in {path}"
             )
-        if section == "tunnel" and not user:
-            raise ValueError("Set [tunnel] in ~/.config/allocate/config.toml")
+        if section in ("ssh", "tunnel") and not user:
+            raise ValueError(f"Set [{section}] in ~/.config/allocate/config.toml")
         if section in ("cpu", "gpu"):
             _options(section, table)
             values[section] = table
@@ -189,7 +193,12 @@ def _read(path, *, user=False):
         for name, value in table.items():
             if name not in _SECTIONS[section]:
                 raise ValueError(f"Unknown setting {section}.{name} in {path}")
-            key = f"{section}_{name}" if section in ("github", "tunnel") else name
+            key = (
+                f"{section}_{name}" if section in ("github", "tunnel", "ssh") else name
+            )
+            if key == "ssh_forward_agent":
+                values[key] = value
+                continue
             if key == "regions":
                 if not isinstance(value, list) or not value:
                     raise ValueError("Expected a nonempty gcp.regions list")

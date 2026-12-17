@@ -163,6 +163,7 @@ class LifecycleTests(unittest.TestCase):
             )
 
     def test_read_only_ssh_refresh_uses_current_client(self):
+        self.cloud.settings = config.Settings(ssh_forward_agent=True)
         with patch.object(lc, "connection") as establish:
             lc.refresh(self.cloud, "cpu", None)
         establish.assert_called_once_with(self.cloud, self.vm)
@@ -173,6 +174,7 @@ class LifecycleTests(unittest.TestCase):
             zone=self.vm["zone"],
             project=self.cloud.project,
             account=self.cloud.account,
+            forward_agent=True,
         )
 
     def test_wrong_project_lease_prevents_stop_and_release(self):
@@ -556,6 +558,22 @@ class AliasTests(unittest.TestCase):
         self.block = ssh_config.alias(
             self.name, "42", short="cpu", zone="us-west4-b", **self.scope
         )
+
+    def test_forwarding_survives_alias_refresh_for_both_kinds(self):
+        for kind in ("cpu", "gpu"):
+            vm = f"allocate-{kind}-123-456"
+            options = dict(short=kind, zone="us-west4-b", **self.scope)
+            default = ssh_config.alias(vm, "42", **options)
+            enabled = ssh_config.alias(vm, "42", **options, forward_agent=True)
+            self.assertEqual(
+                enabled, default.replace("ForwardAgent no", "ForwardAgent yes")
+            )
+            self.assertEqual(
+                ssh_config.update(default, enabled, kind, **self.scope), enabled
+            )
+            self.assertEqual(
+                ssh_config.update(enabled, default, kind, **self.scope), default
+            )
 
     def test_iap_route_and_unrelated_aliases(self):
         self.assertIn(

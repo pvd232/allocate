@@ -246,6 +246,14 @@ def verify(record, vm, disk, *, project, owner):
             raise RuntimeError("Image target changed, refusing to act")
 
 
+def _vm_label(record):
+    if record.get("build_source"):
+        return "temporary image builder"
+    if record.get("test_image"):
+        return "temporary image verifier"
+    return role(record["name"]).upper() + " worker"
+
+
 def release(cloud, name):
     """Delete a verified worker and confirm removal of its attached disks."""
     progress.stage("Checking VM and disk ownership")
@@ -263,15 +271,14 @@ def release(cloud, name):
             target = cloud.call(f"{scope}/disks/{name}-target")
             if not matches_resource(target, name + "-target", record.get("target_id")):
                 raise RuntimeError("Image target disk was replaced")
-        kind = role(name).upper()
-        progress.stage(f"Deleting {kind} in {record['zone']}")
+        progress.stage(f"Deleting {_vm_label(record)} in {record['zone']}")
         op = cloud.call(f"{scope}/instances/{name}", "DELETE")
         result = cloud.wait(scope, op)
         if result.get("error"):
             raise RuntimeError(error_message(result["error"]))
     elif record["status"] == "requesting":
         raise RuntimeError(f"Create outcome still unknown. Inspect {path}")
-    progress.stage("Verifying VM and disk removal")
+    progress.stage(f"Confirming removal of {_vm_label(record)} and disks")
     for _ in range(30):
         vm, disk = resources(cloud, scope, name)
         if vm:
@@ -317,6 +324,8 @@ def admit(cloud, req, report, *, check_cancel=None):
         "build_source": req.build_source,
         "nat": req.nat,
     }
+    if req.test_image:
+        record["test_image"] = True
     tunnel_label = report.get("tunnel_label")
     for field in ("code_project", "branch", "revision", "repository_id"):
         if field in report:
@@ -388,7 +397,7 @@ def admit(cloud, req, report, *, check_cancel=None):
             tunnel_label=tunnel_label,
             queue_seconds=queue_seconds,
         )
-        progress.stage(f"Creating {req.kind.upper()} in {zone}")
+        progress.stage(f"Creating {_vm_label(record)} in {zone}")
         op = cloud.call(
             f"{scope}/instances?requestId={attempt['request_id']}", "POST", body
         )
@@ -411,7 +420,7 @@ def admit(cloud, req, report, *, check_cancel=None):
                     f"Flex scheduler exhausted the single {queue_seconds}s queue budget in {zone}."
                 )
             continue
-        progress.stage(f"Verifying {req.kind.upper()} and boot disk in {zone}")
+        progress.stage(f"Verifying {_vm_label(record)} and boot disk in {zone}")
         vm, disk = resources(cloud, scope, name)
         if not vm:
             raise RuntimeError("VM disappeared during allocation")

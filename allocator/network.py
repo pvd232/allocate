@@ -330,11 +330,10 @@ def ensure(cloud, region, policy="ephemeral"):
 
 
 def summary(net):
+    """Describe the gateway decision for the selected region."""
     if net["create"]:
-        return "create temporary NAT"
-    if net.get("managed"):
-        return "share temporary NAT"
-    return "reuse " + net.get("nat", "existing NAT")
+        return "New"
+    return "Shared" if net.get("managed") else "Existing"
 
 
 def aggregated(cloud, resource, fields):

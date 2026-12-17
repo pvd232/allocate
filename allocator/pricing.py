@@ -4,7 +4,9 @@ import csv
 import json
 import math
 import os
+import shutil
 import sys
+import textwrap
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
@@ -420,30 +422,91 @@ def placement(cloud, req, *, regions=None, refresh=False):
     return report
 
 
+def compact_time(seconds):
+    """Render forecast and lease lengths at their actual precision."""
+    hours, rest = divmod(int(seconds), 3600)
+    minutes, seconds = divmod(rest, 60)
+    return (
+        " ".join(
+            f"{n}{unit}"
+            for n, unit in ((hours, "h"), (minutes, "m"), (seconds, "s"))
+            if n
+        )
+        or "0s"
+    )
+
+
+def distance(row):
+    return f"~{row['distance_miles']:,} mi" if "distance_miles" in row else ""
+
+
+def columns(rows, *, left):
+    """Choose one layout for the entire table, including missing observations."""
+    if not rows:
+        return []
+    keys = [k for k in rows[0] if any(row[k] for row in rows)]
+    widths = {k: max(len(k), *(len(row[k]) for row in rows)) for k in keys}
+    limit = shutil.get_terminal_size(fallback=(120, 24)).columns
+
+    def fits():
+        return sum(widths[k] for k in keys) + len(gap) * (len(keys) - 1) <= limit
+
+    gap = "  "
+
+    def line(row):
+        return gap.join(
+            (row[k] or "—").ljust(widths[k])
+            if k in left
+            else (row[k] or "—").rjust(widths[k])
+            for k in keys
+        ).rstrip()
+
+    labels = {k: k for k in keys}
+    shared = []
+    for key in ("Forecast", "Obtainable"):
+        if fits():
+            break
+        if key in keys and all(row[key] == rows[0][key] for row in rows):
+            shared.append(f"{key}  {rows[0][key]}")
+            keys.remove(key)
+    if not fits():
+        gap = " "
+    if fits():
+        return [
+            line(labels),
+            *map(line, rows),
+            *(["  ·  ".join(shared)] if shared else []),
+        ]
+    keys = list(labels)
+
+    # At phone widths, align labels vertically instead of splitting individual rows.
+    lines = []
+    width = max(map(len, keys))
+    for row in rows:
+        if lines:
+            lines.append("")
+        for k in keys:
+            lines.extend(
+                textwrap.wrap(
+                    row[k] or "—",
+                    width=max(width + 4, limit),
+                    initial_indent=f"{k:<{width}}  ",
+                    subsequent_indent=" " * (width + 2),
+                )
+            )
+    return lines
+
+
 def table(report):
     """Render a Spot comparison ordered by availability and price."""
     fetched = report.get("catalog_fetched_utc", "unavailable")
     rows = {row["region"]: row for row in report.get("ranked", [])}
     rates = report["usd_per_hour"]
-    names = {}
-    for region in rates:
-        city = (
-            locations.label(rows.get(region, {}))
-            or locations.REGIONS.get(region, ("",))[0]
-        )
-        names[region] = f"{region}  {city}".rstrip()
-    timings = {r: latency.label(row) for r, row in rows.items()}
-    size = max(map(len, timings.values()), default=0)
-
-    def ssh(value):
-        return f"  {value:>{size}}" if size else ""
-
-    width = max([18, *map(len, names.values())])
     lines = [
-        f"{report['machine']}   Compute only, USD/h   Catalog fetched {fetched}"
-        + locations.heading(report),
-        f"{'Region':{width}}{ssh('SSH')} {'Spot':>8} {'Standard':>9} {'Save':>6}   60m forecast zones (obtainability)",
+        f"{report['machine']}   Compute only, USD/h   Catalog fetched {fetched}",
+        "1h Spot forecast" + locations.heading(report),
     ]
+    data = []
 
     def money(value):
         return f"{value:.5f}" if value else "-"
@@ -460,12 +523,23 @@ def table(report):
         spot, standard = price.get("spot"), price.get("standard")
         savings = f"{1 - spot / standard:.0%}" if spot and standard else "-"
         zones = "  ".join(
-            f"{row['zone'].rsplit('-', 1)[1]} ({row['obtainability']:.2f})"
+            f"{row['zone'].rsplit('-', 1)[1]} {row['obtainability']:.0%}"
             for row in report["ranked"]
             if row["region"] == region
         )
         detail = zones or report["excluded"].get(region, "No qualifying zones")
-        lines.append(
-            f"{names[region]:{width}}{ssh(timings.get(region) or '-')} {money(spot):>8} {money(standard):>9} {savings:>6}   {detail}"
+        row = rows.get(region, {})
+        data.append(
+            {
+                "Region": region,
+                "City": row.get("city") or locations.REGIONS.get(region, ("",))[0],
+                "Distance": distance(row),
+                "SSH": latency.label(row),
+                "Spot": money(spot),
+                "Standard": money(standard),
+                "Save": savings,
+                "Obtainable by zone": detail,
+            }
         )
+    lines.extend(columns(data, left={"Region", "City", "Obtainable by zone"}))
     return "\n".join(lines)

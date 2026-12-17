@@ -66,13 +66,21 @@ Run `allocate help` for the command list. Every command has examples. For nested
 
 Preview a six-hour lease with `allocate update VM_NAME --duration 6h --plan`. The `--duration` value sets the total running-time budget across all boots. Choose a duration from the current remaining time through Google's 120-day maximum, with a 30-second minimum. The command updates a stopped VM in place. For a running VM, use `--restart` to stop, update, and restart it. Spot restarts depend on available capacity.
 
+## Choosing a repository
+
+From any directory, use a short name such as `allocate cpu model --plan` or `allocate gpu model --duration 2h --plan`. Allocate first checks the signed-in GitHub CLI account for an exact repository name. It then checks accessible private, organization and collaborator repositories. If several match, supply the full Git URL. The preview shows the selected owner, branch and commit.
+
+With no GitHub match or no signed-in GitHub CLI, Allocate looks for a local checkout in the current directory, `~/projects` and `~/Developer`, including one level of project folders. Use `.`, `./model`, an absolute path or a full URL to select the source directly. Omitting the project uses the current checkout.
+
 ## What gets copied
 
 - Allocate bundles one committed branch. Local edits and untracked files stay on the launching machine. Use `--branch BRANCH` to choose another committed branch. A shallow clone needs `git fetch --unshallow`.
-- A local repository can have no remote. For a private repository, clone it where you already have access. The bundle includes the branch history. The worker receives the Git author identity and a credential-free origin when available. Credentials stay off the worker. Set up a separate, appropriately scoped credential if you need remote writes there.
+- A local repository can have no remote. For a private repository, use a signed-in GitHub CLI with Git access or a local checkout. The bundle includes the branch history. The worker receives the Git author identity and a credential-free origin when available. Credentials stay off the worker. Set up a separate, appropriately scoped credential if you need remote writes there.
 - `allocate doctor git --push` checks GitHub push permission for the configured account via the GitHub CLI. It sends no commits. GitHub authentication is optional for a local bundle.
 - A committed `pyproject.toml` and `uv.lock` enable locked installation. An exact CPU cache match tries offline installation first. A compatible image synchronizes changed dependencies directly.
 - With a supported project name and a committed `.python-version` alongside those files, `allocate cpu` builds and verifies a missing cache. Temporary VMs, disks and image storage incur charges. Preview with `allocate cpu --plan`. Use `--image ubuntu` to skip the cache, or set `image = "ubuntu"` under `[environment]`. Restores reuse existing caches and fall back to Ubuntu.
+- When only the Ubuntu 24.04 base changes, automatic selection can reuse a verified image for seven days from its original creation. The Python version, dependency files and build scripts must match. Run `allocate image build .` to refresh immediately against the latest Ubuntu base. Add `--with-tunnel` for a tunnel image.
+- During a build, one temporary VM prepares the disk and another tests the image offline. Allocate deletes each temporary VM and its disks. The verified image stays available for future launches. Use `--verbose` on the launch command for installation logs.
 - `allocate cpu --bare` skips repository inference. To work from elsewhere, specify a checkout path, such as `allocate cpu ~/projects/model --plan`.
 
 ## Onboarding and permissions

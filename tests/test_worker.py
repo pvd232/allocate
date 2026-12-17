@@ -172,6 +172,15 @@ class GitWorker(WorkerCase):
         self.assertFalse(source.bundle.exists())
         self.assertEqual(git(self.root / "source", "show", "HEAD:file"), "committed")
 
+    def test_nested_checkout_fallback_is_bounded_and_unambiguous(self):
+        path = self.root / "Developer" / "code" / "demo"
+        path.parent.mkdir(parents=True)
+        self.repo.rename(path)
+        self.assertEqual(worker.checkout("demo"), path.resolve())
+        (self.root / "Developer/other/demo/.git").mkdir(parents=True)
+        with self.assertRaisesRegex(ValueError, "Several checkouts"):
+            worker.checkout("demo")
+
     def test_dirty_local_checkout_only_sends_committed_branch(self):
         git(
             self.repo, "remote", "add", "origin", "https://token@host.invalid/user/demo"

@@ -27,7 +27,7 @@ def parser(group, *, region_name):
     for sub in (inspect, build):
         sub.add_argument(
             "project",
-            help="Git checkout name, path or repository URL",
+            help="Project name (GitHub first), checkout path or repository URL",
         )
         sub.add_argument("--branch", help="Use a committed branch")
         sub.add_argument(

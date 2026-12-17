@@ -5,7 +5,6 @@ import argparse
 import json
 import os
 import re
-import shutil
 import signal
 import subprocess
 import sys
@@ -23,6 +22,7 @@ if not __package__:
 from allocator import (
     __version__,
     config,
+    git_access,
     iap,
     images,
     latency,
@@ -31,6 +31,7 @@ from allocator import (
     network,
     nomenclature,
     onboarding,
+    pricing,
     progress,
     project,
     receipt,
@@ -41,7 +42,7 @@ from allocator.capacity_advisor import Request
 from allocator.cloud import Cloud
 from allocator.examples import AllocateParser, help_rows
 from allocator.leases import IMAGES, admit, path_for, release
-from allocator.pricing import hourly_label, placement
+from allocator.pricing import placement
 
 
 def region_name(value):
@@ -89,15 +90,15 @@ def flex_wait(value):
     raise argparse.ArgumentTypeError("Use 0s or a wait between 90s and 2h")
 
 
-def show_plan(report):
+def show_plan(report, *, github=None):
     """Explain placement and image choices before admission."""
     model = report["model"].replace("_", "-").capitalize()
     print(
-        f"{report['machine']}  ·  {model}  ·  {lifecycle.clock(report['seconds'])}  ·  {report['project']}"
+        f"{report['machine']}  ·  {model}  ·  {pricing.compact_time(report['seconds'])}  ·  {report['project']}"
     )
     if report.get("code_project"):
         print(
-            f"{report['code_project']}  ·  {report['branch']}  {report.get('revision', '')[:12]}".rstrip()
+            f"{github or report['code_project']}  ·  {report['branch']}  {report.get('revision', '')[:12]}".rstrip()
         )
     if saved := report.get("restore"):
         print(f"Restore  {receipt.saved_work(saved)}")
@@ -121,43 +122,65 @@ def show_plan(report):
             return row
         return {k: v for k, v in row.items() if k not in ("zone", "checked_at")}
 
-    groups = []
+    gateways = {network.summary(row["network"]) for row in report["ranked"]}
+    data = []
     first = 1
     for _, same in groupby(report["ranked"], group_key):
         rows = list(same)
+        row = rows[0]
         last = first + len(rows) - 1
-        rank = str(first) if first == last else f"{first}–{last}"
-        groups.append((rank, ", ".join(row["zone"] for row in rows), rows[0]))
+        zones = row["zone"]
+        if last > first:
+            suffixes = ",".join(item["zone"].rsplit("-", 1)[1] for item in rows)
+            zones = row["region"] + "-{" + suffixes + "}"
+        spot = row["estimated_spot_seconds"]
+        data.append(
+            {
+                "Rank": str(first) if first == last else f"{first}–{last}",
+                "Zones": zones,
+                "City": row.get("city", ""),
+                "Distance": pricing.distance(row),
+                "USD/h": f"{row['compute_usd_per_hour']:.5f}"
+                if "compute_usd_per_hour" in row
+                else "",
+                "SSH": latency.label(row),
+                "Obtainable": f"{row['obtainability']:.0%}"
+                if row["obtainability"] is not None
+                else "",
+                "Forecast": pricing.compact_time(spot) if spot is not None else "",
+                "NAT": network.summary(row["network"]) if len(gateways) > 1 else "",
+            }
+        )
         first = last + 1
-    rank_width = max([2, *(len(rank) for rank, _, _ in groups)])
-    width = max((len(zones) for _, zones, _ in groups), default=0)
-    names = [
-        f"{zones:<{width}}  {locations.label(row)}".rstrip() for _, zones, row in groups
-    ]
-    column = max(map(len, names), default=0)
-    columns = shutil.get_terminal_size(fallback=(120, 24)).columns
-    indent = " " * (rank_width + 4)
-    for name, (rank, _, row) in zip(names, groups, strict=True):
-        details = []
-        if price := hourly_label(row, report["model"]):
-            details.append(price)
-        if timing := latency.label(row):
-            details.append(f"SSH {timing}")
-        if row["obtainability"] is not None:
-            details.append(f"{row['obtainability']:.0%} obtainability")
-        if row["estimated_spot_seconds"] is not None:
-            details.append(
-                f"{lifecycle.clock(int(row['estimated_spot_seconds']))} forecast"
+    for line in pricing.columns(data, left={"Zones", "City", "NAT"}):
+        print(line)
+    if any(row["USD/h"] for row in data) and pricing.rate_note(report["model"]):
+        print("USD/h" + pricing.rate_note(report["model"]))
+    if any(row["source"].startswith("Flex advice") for row in report["ranked"]):
+        print("Flex forecast unavailable for some zones.")
+    if gateways:
+        print()
+        if gateways == {"New"}:
+            print(
+                "At launch, Allocate creates temporary Cloud NAT for outbound internet access."
             )
-        if row["source"].startswith("Flex advice"):
-            details.append("Flex forecast unavailable")
-        details.append(network.summary(row["network"]))
-        prefix = f"  {rank:>{rank_width}}  {name:<{column}}"
-        summary = "  ·  ".join(details)
-        if len(prefix) + 5 + len(summary) > columns:
-            print(f"{prefix.rstrip()}\n{indent}{summary}")
+            print("Cleanup runs after the last private VM in the region is released.")
+        elif gateways == {"Shared"}:
+            print(
+                "The VM shares a temporary Cloud NAT gateway for outbound internet access."
+            )
+        elif gateways == {"Existing"}:
+            print(
+                "The VM uses an existing Cloud NAT gateway for outbound internet access."
+            )
         else:
-            print(f"{prefix}  ·  {summary}")
+            print("Cloud NAT provides outbound internet access for the private VM.")
+            if "New" in gateways:
+                print(
+                    "New means Allocate creates a temporary gateway in the selected region."
+                )
+            if "Shared" in gateways:
+                print("Shared means the VM joins an existing temporary gateway.")
     if report["excluded"]:
         print("\nExcluded regions")
         for region, reason in report["excluded"].items():
@@ -272,12 +295,14 @@ def parse_cli(argv):
             "project_arg",
             metavar="PROJECT",
             nargs="?",
-            help="Git checkout name or path. Use . for the current checkout.",
+            help="Project name (GitHub first), path or URL. Use . for the current checkout.",
         )
         p.add_argument(
             "image_arg", metavar="IMAGE", nargs="?", help="Optional boot image"
         )
-        p.add_argument("--project", help="Git checkout name, path or remote URL")
+        p.add_argument(
+            "--project", help="Project name (GitHub first), checkout path or remote URL"
+        )
         p.add_argument(
             "--image",
             help="auto builds a missing CPU cache with billable resources. Use ubuntu to skip or select a verified project image"
@@ -614,6 +639,8 @@ def dispatch(cli, args):
         and images.is_image_name(project)
     ):
         project = None
+    if project and (launching or args.kind == "image"):
+        args.project = project = git_access.github_project(project)
     repo = None if getattr(args, "bare", False) else onboarding.repository(project)
     if args.kind == "restore":
         if args.list and args.selector is not None:
@@ -769,6 +796,7 @@ def launch(args, cloud, directory):
                 region,
                 with_tunnel=bool(args.tunnel),
                 nat=req.nat,
+                verbose=args.verbose,
             )
         image, revision, selection = worker.select_image(
             cloud,
@@ -832,7 +860,8 @@ def launch(args, cloud, directory):
         if args.json:
             print(json.dumps(report, indent=2))
         else:
-            show_plan(report)
+            slug = git_access._github_slug(args.project) if args.project else None
+            show_plan(report, github=slug)
         if not report["ranked"]:
             raise SystemExit(1)
         return

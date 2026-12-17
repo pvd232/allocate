@@ -6,7 +6,7 @@ import shlex
 import subprocess
 from pathlib import Path
 
-from .worker import credential_free_remote
+from .worker import PROJECT_NAME, credential_free_remote
 
 
 def _probe(repo, *args, missing_ok=False):
@@ -62,6 +62,57 @@ def _github_slug(url):
         if slug.split("/")[1] not in {"", ".", ".."}:
             return slug
     return None
+
+
+def github_project(name):
+    """Resolve an exact short name against the active GitHub account before disk."""
+    if not re.fullmatch(PROJECT_NAME, name):
+        return name
+    api = ("gh", "api", "--hostname", "github.com")
+    login, reason = _probe(None, *api, "user", "--jq", ".login")
+    if not login:
+        if reason == "gh unavailable":
+            return name
+        # A network error must never change the source of a launch.
+        configured, _ = _probe(
+            None, "gh", "config", "get", "user", "--host", "github.com"
+        )
+        if reason == "gh check failed" and not configured:
+            return name
+        raise ValueError(
+            f"GitHub lookup failed for {name}. Check gh auth status or use a checkout path."
+        )
+
+    owned = f"{login}/{name}".casefold()
+    slug, _ = _probe(None, *api, f"repos/{login}/{name}", "--jq", ".full_name")
+    if not slug or slug.casefold() != owned:
+        repos, reason = _probe(
+            None, *api, "--paginate", "user/repos?per_page=100", "--jq", ".[].full_name"
+        )
+        if reason:
+            raise ValueError(
+                f"GitHub lookup failed for {name}. Supply a repository URL or checkout path."
+            )
+        matches = {
+            repo.casefold(): repo
+            for repo in repos.splitlines()
+            if repo.partition("/")[2].casefold() == name.casefold()
+        }
+        if not matches:
+            return name
+        if len(matches) > 1 and owned not in matches:
+            choices = ", ".join(matches[k] for k in sorted(matches))
+            raise ValueError(
+                f"Several GitHub repositories match: {choices}. Supply a full repository URL."
+            )
+        slug = matches.get(owned) or next(iter(matches.values()))
+    if not re.fullmatch(r"[A-Za-z0-9-]+/" + PROJECT_NAME, slug):
+        raise ValueError("Unexpected GitHub repository name")
+    protocol, _ = _probe(
+        None, "gh", "config", "get", "git_protocol", "--host", "github.com"
+    )
+    prefix = "git@github.com:" if protocol == "ssh" else "https://github.com/"
+    return f"{prefix}{slug}.git"
 
 
 def inspect(repo: Path, *, push=False, github_account=None) -> list[dict]:

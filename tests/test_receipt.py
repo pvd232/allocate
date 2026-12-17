@@ -61,6 +61,15 @@ class ReceiptTests(unittest.TestCase):
                 self.assertNotIn("\nSetup\n", text)
                 self.assertTrue(text.endswith("Direct SSH\ndirect command\n\n"))
 
+    def test_spot_forecast_and_probability_are_compact(self):
+        self.lease["attempts"][0]["placement"].update(
+            obtainability=0.9, estimated_spot_seconds=3600
+        )
+        for kind in ("cpu", "gpu"):
+            text = self.render(kind)
+            self.assertRegex(text, r"Obtainable +90%")
+            self.assertRegex(text, r"Spot forecast +1h")
+
     def test_project_fallback_without_revision(self):
         self.lease.update(
             code_project="demo",

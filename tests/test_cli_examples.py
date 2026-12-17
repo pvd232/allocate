@@ -458,6 +458,32 @@ class ExampleInvocations(unittest.TestCase):
             runpy.run_path(str(CLI), run_name="__main__")
         return json.loads(out.getvalue())
 
+    def test_github_name_precedes_checkout_for_cpu_and_gpu(self):
+        url = "git@github.com:owner/viper.git"
+        for kind in ("cpu", "gpu"):
+            with (
+                self.subTest(kind=kind),
+                patch(
+                    "allocator.git_access.github_project", return_value=url
+                ) as lookup,
+            ):
+                self.launch_json(
+                    kind,
+                    "viper",
+                    "--branch",
+                    "topic",
+                    "--duration",
+                    "16h",
+                    "--spot",
+                    "--plan",
+                )
+                lookup.assert_called_once_with("viper")
+                self.effects["onboarding.repository"].assert_called_with(url)
+                self.assertEqual(
+                    self.effects["worker.prepare"].call_args.args[:2], (url, "topic")
+                )
+                self.effects["leases.admit"].assert_not_called()
+
     def test_automatic_cpu_cache(self):
         """Build on a miss, refresh placement, and consume the verified image."""
         name = VALUES["IMAGE_NAME"]
@@ -489,6 +515,7 @@ class ExampleInvocations(unittest.TestCase):
             "us-east4",
             with_tunnel=False,
             nat="existing",
+            verbose=False,
         )
         self.assertEqual(self.effects["pricing.placement"].call_count, 3)
         self.assertEqual(

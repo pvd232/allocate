@@ -198,9 +198,9 @@ class PricedPlacement(unittest.TestCase):
         ]
         with redirect_stdout(io.StringIO()) as text:
             cli.show_plan(report)
-        self.assertIn("1–2  us-west4-b, us-west4-c", text.getvalue())
+        self.assertIn("1–2  us-west4-{b,c}", text.getvalue())
         self.assertIn("3  us-west4-a", text.getvalue())
-        self.assertEqual(text.getvalue().count("$0.01000/h"), 2)
+        self.assertEqual(text.getvalue().count("0.01000"), 2)
         self.assertEqual(len(report["ranked"]), 5)
 
     def test_pins_skip_billing_for_both_worker_types(self):
@@ -229,8 +229,8 @@ class PricedPlacement(unittest.TestCase):
                     with redirect_stdout(io.StringIO()) as out:
                         cli.show_plan(report)
                     text = out.getvalue()
-                    self.assertIn("1–2  us-east4-b, us-east4-c", text)
-                    self.assertEqual(text.count("$0.05000/h"), 1)
+                    self.assertIn("1–2  us-east4-{b,c}", text)
+                    self.assertEqual(text.count("0.05000"), 1)
                     self.assertEqual("(Standard rate)" in text, model == "FLEX_START")
                     self.assertNotIn("SSH", text)
                     self.assertEqual(len(json.loads(json.dumps(report))["ranked"]), 4)

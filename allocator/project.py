@@ -5,11 +5,12 @@ import io
 import json
 import re
 import subprocess
-import sys
 import tarfile
+import tempfile
 import time
 import tomllib
 from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -155,13 +156,14 @@ def machine(cloud, region, *, base=None, image=None, nat=None):
         test_image=image is not None,
         nat=nat or cloud.settings.nat,
     )
+    role = "image builder" if base else "image verifier"
     vm = admit(cloud, req, plan(cloud, req))
     try:
-        print(f"Temporary {vm['name']} in {vm['zone']}", flush=True)
+        print(f"Temporary {role}  {vm['name']} in {vm['zone']}", flush=True)
         yield connection(cloud, vm)
     finally:
         release(cloud, vm["name"])
-        print(f"Released {vm['name']} and its disks", flush=True)
+        print(f"Released {role}  {vm['name']} and its disks", flush=True)
 
 
 def ssh_route(cloud, vm):
@@ -205,24 +207,32 @@ def connection(cloud, vm):
     return vm, ssh, flags
 
 
-def run_remote(host, files, script):
+def run_remote(host, files, script, *, verbose=False):
     """Stream the declared payload to a dedicated image worker over IAP."""
     progress.stage(
-        "Building the CPU image"
+        "Preparing Ubuntu, Python and locked dependencies"
         if script == "build_image.sh"
-        else "Testing the CPU image"
+        else "Checking dependencies offline on a fresh boot"
     )
     vm, ssh, flags = host
     command = (
         f'set -eu; test "$(hostname -s)" = {vm["name"]}; '
         'work=$(mktemp -d); cd "$work"; tar -xf -; bash ' + script
     )
-    subprocess.run(
-        [*ssh, "--command=" + command, *flags],
-        input=payload(files),
-        stdout=sys.stderr,
-        check=True,
-        timeout=1200,
+    with tempfile.TemporaryFile() as archive:
+        archive.write(payload(files))
+        archive.seek(0)
+        progress.run_setup(
+            [*ssh, "--command=" + command, *flags],
+            stdin=archive,
+            verbose=verbose,
+            timeout=1200,
+        )
+    print(
+        "Image disk ready"
+        if script == "build_image.sh"
+        else "Offline dependency check passed",
+        flush=True,
     )
 
 
@@ -238,11 +248,11 @@ def operation(cloud, url, body):
         raise RuntimeError(error_message(result["error"]))
 
 
-def create(cloud, region, base, files, name, family, *, nat=None):
+def create(cloud, region, base, files, name, family, *, nat=None, verbose=False):
     """Publish the verified source disk as an image pending a fresh boot check."""
     with machine(cloud, region, base=base["selfLink"], nat=nat) as host:
         vm = host[0]
-        run_remote(host, files, "build_image.sh")
+        run_remote(host, files, "build_image.sh", verbose=verbose)
         disk = cloud.call(f"/zones/{vm['zone']}/disks/{vm['name']}-target")
         if (
             disk["id"] != vm["target_id"]
@@ -394,6 +404,55 @@ def history(repo, revision):
         return
 
 
+def _prior_base_image(cloud, candidates, base, files, family):
+    """Permit one week of base drift only for an otherwise identical verified image."""
+    now = datetime.now(UTC)
+    recent = {}
+    for image in candidates.values():
+        try:
+            age = now - datetime.fromisoformat(image["creationTimestamp"])
+        except (TypeError, ValueError, KeyError):
+            continue
+        if timedelta() <= age < timedelta(days=7) and image["labels"].get("runtime"):
+            recent[image["name"]] = image
+    if not recent:
+        return None
+
+    # Check the public family only on a miss. Recompute both digests so existing
+    # images need neither new metadata nor a rebuild to qualify.
+    path, ubuntu = IMAGES["cpu"].split("/family/")
+    query = urlencode(
+        {
+            "filter": f'family = "{ubuntu}"',
+            "fields": "items(id,creationTimestamp,deprecated/state)",
+            "maxResults": 500,
+        }
+    )
+    try:
+        catalog = cloud.call(
+            "https://compute.googleapis.com/compute/v1/" + path + "?" + query
+        )
+    except (ApiError, OSError):
+        return None
+    runtimes = {image["labels"]["runtime"] for image in recent.values()}
+    for old in sorted(
+        catalog.get("items", []),
+        key=lambda item: item["creationTimestamp"],
+        reverse=True,
+    ):
+        if old["id"] == base["id"] or old.get("deprecated", {}).get("state") in {
+            "OBSOLETE",
+            "DELETED",
+        }:
+            continue
+        runtime = runtime_key(old, files)
+        if runtime in runtimes:
+            name = f"{family}-{digest(old, files)}"
+            if name in recent and recent[name]["labels"]["runtime"] == runtime:
+                return recent[name]
+    return None
+
+
 def resolve(
     cloud, slug, manifests, revision, repo=None, choice="auto", *, with_tunnel=False
 ):
@@ -435,6 +494,18 @@ def resolve(
                 ):
                     return image, name, old, compatible
             return image, name, None, compatible
+    if choice == "auto" and (
+        image := _prior_base_image(cloud, candidates, base, files, family)
+    ):
+        return (
+            image,
+            name,
+            manifests,
+            (
+                "Only the Ubuntu base changed. Reusing a verified image less than 7 days old. "
+                "Use allocate image build to refresh now."
+            ),
+        )
     # Older images lack runtime labels. Reproduce the original full digest
     # with the current base and recipe before trusting any historical cache.
     legacy = {k: i for k, i in candidates.items() if "runtime" not in i["labels"]}
@@ -523,6 +594,7 @@ def build(
     preview=False,
     with_tunnel=False,
     nat=None,
+    verbose=False,
 ):
     """Create or reuse a CPU image and mark it verified after a clean offline boot."""
     progress.stage("Checking for a matching CPU image")
@@ -534,7 +606,7 @@ def build(
         if preview:
             print(f"Build and verify {name}")
             return
-        create(cloud, region, base, files, name, family, nat=nat)
+        create(cloud, region, base, files, name, family, nat=nat, verbose=verbose)
         image = cloud.call(path)
     if not matches(image, family) or image.get("name") != name:
         raise RuntimeError(f"Unexpected image {name}")
@@ -554,7 +626,7 @@ def build(
         return
     if not verified:
         with machine(cloud, region, image=image["selfLink"], nat=nat) as host:
-            run_remote(host, files, "check_image.sh")
+            run_remote(host, files, "check_image.sh", verbose=verbose)
     if not verified or not complete:
         operation(
             cloud,

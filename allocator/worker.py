@@ -3,6 +3,7 @@
 import hashlib
 import re
 import shlex
+import shutil
 import subprocess
 import tarfile
 from dataclasses import dataclass
@@ -56,14 +57,23 @@ def checkout(value):
         return value
     path = Path(value).expanduser()
     if not path.exists() and re.fullmatch(PROJECT_NAME, value):
-        candidates = [Path.home() / root / value for root in ("projects", "Developer")]
-        found = [p for p in candidates if (p / ".git").exists()]
+        roots = (Path.home() / "projects", Path.home() / "Developer")
+        found = {root / value for root in roots if (root / value / ".git").exists()}
+        if not found:
+            found = {
+                (parent / value).resolve()
+                for root in roots
+                for parent in root.glob("*")
+                if not parent.name.startswith(".")
+                and not parent.is_symlink()
+                and (parent / value / ".git").exists()
+            }
         if len(found) > 1:
             raise ValueError(
                 "Several checkouts match. Supply the full repository path."
             )
         if found:
-            path = found[0]
+            path = found.pop()
     if path.is_dir():
         result = subprocess.run(
             ["git", "-C", path, "rev-parse", "--show-toplevel"],
@@ -73,6 +83,11 @@ def checkout(value):
         )
         if result.returncode == 0:
             return Path(result.stdout.strip()).resolve()
+    if re.fullmatch(PROJECT_NAME, value):
+        raise ValueError(
+            f"No accessible GitHub repository or local checkout named {value}. "
+            "Check gh auth status, or supply a checkout path or repository URL."
+        )
     raise ValueError(
         "Choose a Git checkout or an SSH or HTTPS repository URL without credentials"
     )
@@ -112,7 +127,13 @@ def prepare(value, branch, directory, *, bundle=True):
         raise ValueError("Invalid project branch")
     repo = directory / "source"
     archive = directory / "source.bundle"
-    clone = ["git", "clone", "--quiet", "--bare", "--single-branch", "--no-tags"]
+    clone = ["git"]
+    if not local and path.startswith("https://github.com/") and shutil.which("gh"):
+        # Use the active gh login for private clones without persisting credentials.
+        clone.extend(
+            ["-c", "credential.https://github.com.helper=!gh auth git-credential"]
+        )
+    clone.extend(["clone", "--quiet", "--bare", "--single-branch", "--no-tags"])
     if branch:
         clone += ["--branch", branch]
     subprocess.run([*clone, "--", path, repo], check=True, timeout=180)
@@ -264,7 +285,7 @@ def select_image(cloud, kind, choice, source=None, *, with_tunnel=False):
                 details,
                 image=details["expected"],
                 match="build",
-                reason="Create and verify a CPU cache. Temporary VMs, disks and stored images incur charges. Use --image ubuntu to skip.",
+                reason="Build a CPU image on two temporary VMs (builder and verifier), then launch the worker. VM, disk and image charges apply. Use --image ubuntu to skip the build.",
             )
         image = details["link"]
     elif choice == "auto":

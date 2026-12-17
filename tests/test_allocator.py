@@ -461,6 +461,17 @@ class LeaseTests(unittest.TestCase):
             self.assertEqual(call.args, (self.cloud, "us-east4", "existing"))
         self.assertEqual(leases.release(self.cloud, record["name"])["network"], GATEWAY)
 
+    def test_temporary_vms_have_distinct_progress_labels(self):
+        record = {"name": "allocate-cpu-1-2"}
+        self.assertEqual(leases._vm_label(record), "CPU worker")
+        self.assertEqual(
+            leases._vm_label(dict(record, build_source="ubuntu")),
+            "temporary image builder",
+        )
+        self.assertEqual(
+            leases._vm_label(dict(record, test_image=True)), "temporary image verifier"
+        )
+
     def test_release_shows_real_polls_without_reissuing_delete(self):
         record = leases.admit(self.cloud, GPU, self.report)
         original = self.cloud.call
@@ -496,7 +507,10 @@ class LeaseTests(unittest.TestCase):
         self.assertEqual(out.getvalue(), "")
         self.assertEqual(
             err.getvalue().splitlines(),
-            [f"[{t}s] Deleting GPU in us-east4-a · running · 40%" for t in (5, 30)],
+            [
+                f"[{t}s] Deleting GPU worker in us-east4-a · running · 40%"
+                for t in (5, 30)
+            ],
         )
 
     def test_short_wait_and_failed_command_leave_no_reporter(self):

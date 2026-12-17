@@ -63,14 +63,14 @@ class PlacementLocations(unittest.TestCase):
         with redirect_stdout(io.StringIO()) as out:
             cli.show_plan(result)
         self.assertIn("distance from New York (time zone)", out.getvalue())
-        self.assertRegex(
-            out.getvalue(), r"us-east4-b +Ashburn, VA +~217 mi +· +90% obtainability"
-        )
-        self.assertIn("01:00:00 forecast", out.getvalue())
-        self.assertIn("create temporary NAT", out.getvalue())
+        self.assertRegex(out.getvalue(), r"us-east4-b +Ashburn, VA +~217 mi +90% +1h")
+        self.assertRegex(out.getvalue(), r"Obtainable +Forecast")
+        self.assertEqual(out.getvalue().count("temporary Cloud NAT"), 1)
+        self.assertIn("outbound internet access", out.getvalue())
         result["usd_per_hour"] = {"us-east4": {"spot": 0.01, "standard": 0.04}}
         table = pricing.table(result)
-        self.assertIn("us-east4  Ashburn, VA  ~217 mi", table)
+        self.assertRegex(table, r"us-east4 +Ashburn, VA +~217 mi")
+        self.assertIn("b 90%", table)
         self.assertIn("75%", table)
 
     def test_utc_unknown_or_missing_zone_data_still_shows_city(self):
@@ -119,4 +119,42 @@ class PlacementLocations(unittest.TestCase):
             redirect_stdout(io.StringIO()) as out,
         ):
             cli.show_plan(result)
-        self.assertIn("us-east4-a  Ashburn, VA  ~217 mi\n      90%", out.getvalue())
+        self.assertRegex(out.getvalue(), r"us-east4-a +Ashburn, VA +~217 mi +90% +1h")
+
+    def test_clock_and_missing_observations_align_in_every_row(self):
+        data = locations.annotate(
+            report("us-west4-a", "us-east4-b", "us-central1-a"), worker=False
+        )
+        rows = data["ranked"]
+        rows[0].update(ssh_rtt_ms=82.3, compute_usd_per_hour=0.00988)
+        rows[1].update(compute_usd_per_hour=0.04505)
+        rows[2].update(ssh_rtt_ms=42.6, network={"create": False, "managed": True})
+        original = json.dumps(data)
+        for width in (120, 80, 42):
+            with (
+                patch.dict(os.environ, COLUMNS=str(width)),
+                redirect_stdout(io.StringIO()) as out,
+            ):
+                cli.show_plan(data)
+            text = out.getvalue()
+            self.assertEqual(original, json.dumps(data))
+            self.assertNotIn("01:00:00", text)
+            body = (
+                text.split("Ranked zones", 1)[1].split("\n", 1)[1].split("\n\n", 1)[0]
+            )
+            self.assertLessEqual(max(map(len, body.splitlines())), width)
+            if width == 120:
+                header, first, second, third = body.splitlines()
+                for label, values in (
+                    ("USD/h", ["0.00988", "0.04505", "—"]),
+                    ("SSH", ["82.3 ms", "—", "42.6 ms"]),
+                    ("Obtainable", ["90%"] * 3),
+                    ("Forecast", ["1h"] * 3),
+                ):
+                    end = header.index(label) + len(label)
+                    for line, value in zip((first, second, third), values, strict=True):
+                        self.assertEqual(line[end - len(value) : end], value)
+                self.assertEqual(text.count("New means"), 1)
+                self.assertEqual(text.count("Shared means"), 1)
+        self.assertEqual(pricing.compact_time(5415), "1h 30m 15s")
+        self.assertEqual(pricing.compact_time(0), "0s")

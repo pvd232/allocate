@@ -109,10 +109,10 @@ def emit(kind, lease, direct, *, as_json=False):
         field("Source", place["source"])
         field("Checked", when(place["checked_at"]))
         if place.get("obtainability") is not None:
-            field("Obtainability", place["obtainability"])
+            field("Obtainable", f"{place['obtainability']:.0%}")
         if place.get("estimated_spot_seconds") is not None:
             field(
-                "Spot forecast", lifecycle.clock(int(place["estimated_spot_seconds"]))
+                "Spot forecast", pricing.compact_time(place["estimated_spot_seconds"])
             )
         field("Queue limit", lifecycle.clock(attempt["queue_seconds"]))
         field("Request ID", attempt["request_id"])

@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from allocator.git_access import inspect
+from allocator.git_access import github_project, inspect
 
 
 class GitAccessTests(unittest.TestCase):
@@ -286,3 +286,56 @@ class GitAccessTests(unittest.TestCase):
                 rows = self.report(push=True)
                 self.assertEqual(rows["push"]["status"], "ok")
                 self.assertIn("repos/Example-Org/model_lib.v2", self.commands()[-1])
+
+
+@patch("allocator.git_access._probe")
+class GithubProjectTests(unittest.TestCase):
+    def test_signed_in_owner_wins_without_scanning_other_repositories(self, probe):
+        probe.side_effect = [("MyUser", ""), ("MyUser/Viper", ""), ("ssh", "")]
+        self.assertEqual(github_project("viper"), "git@github.com:MyUser/Viper.git")
+        self.assertIn("repos/MyUser/viper", probe.call_args_list[1].args)
+        self.assertEqual(probe.call_count, 3)
+
+    def test_exact_private_match_and_ambiguity(self, probe):
+        for names in ("org/Viper\norg/viper-extra", "org/Viper\nteam/viper"):
+            probe.side_effect = [
+                ("me", ""),
+                (None, "gh check failed"),
+                (names, ""),
+                ("https", ""),
+            ]
+            if "team" in names:
+                with self.assertRaisesRegex(ValueError, "org/Viper, team/viper"):
+                    github_project("viper")
+            else:
+                self.assertEqual(
+                    github_project("viper"), "https://github.com/org/Viper.git"
+                )
+                self.assertIn("--paginate", probe.call_args_list[2].args)
+
+    def test_explicit_and_local_inputs(self, probe):
+        for value in (
+            ".",
+            "./viper",
+            "~/Developer/viper",
+            "/tmp/viper",
+            "git@github.com:org/viper.git",
+            "https://github.com/org/viper.git",
+        ):
+            self.assertEqual(github_project(value), value)
+        probe.assert_not_called()
+        probe.side_effect = [
+            (None, "gh unavailable"),
+            ("me", ""),
+            (None, "gh check failed"),
+            ("me/viper-extra", ""),
+        ]
+        self.assertEqual(github_project("viper"), "viper")
+        self.assertEqual(github_project("viper"), "viper")
+        probe.side_effect = [
+            ("me", ""),
+            (None, "gh check failed"),
+            (None, "gh timed out"),
+        ]
+        with self.assertRaisesRegex(ValueError, "GitHub lookup failed"):
+            github_project("viper")

@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -92,6 +93,49 @@ class Images(unittest.TestCase):
                 client(old), "demo", {**UPDATED, ".python-version": b"3.13"}, "new"
             )["link"]
         )
+
+    def test_ubuntu_rollover_reuses_only_recent_identical_verified_inputs(self):
+        now = datetime(2026, 12, 17, tzinfo=UTC)
+        old = seed()
+        prior = {
+            **BASE,
+            "creationTimestamp": "2026-12-10",
+            "deprecated": {"state": "DEPRECATED"},
+        }
+
+        def choose(days, *, files=FILES, choice="auto", change=None, ubuntu=prior):
+            image = {
+                **old,
+                "creationTimestamp": (now - timedelta(days=days)).isoformat(),
+                **(change or {}),
+            }
+            cloud = Mock()
+            cloud.call.side_effect = [
+                {"id": "43"},
+                {"items": [image]},
+                {"items": [ubuntu]},
+            ]
+            with patch.object(project, "datetime", wraps=datetime) as clock:
+                clock.now.return_value = now
+                return project.selection(cloud, "demo", files, "new", choice=choice)
+
+        hit = choose(6.999)
+        self.assertEqual(hit["match"], "compatible")
+        self.assertEqual(hit["link"], old["selfLink"])
+        self.assertNotEqual(hit["expected"], hit["image"])
+        self.assertIn("Ubuntu base changed", hit["reason"])
+        for result in (
+            choose(7),
+            choose(-1),
+            choose(1, files=UPDATED),
+            choose(1, files={**FILES, ".python-version": b"3.13"}),
+            choose(1, choice=old["name"]),
+            choose(1, change={"creationTimestamp": "bad"}),
+            choose(1, change={"labels": {**old["labels"], "verified": "no"}}),
+            choose(1, change={"labels": {**old["labels"], "runtime": "other"}}),
+            choose(1, ubuntu={**prior, "deprecated": {"state": "OBSOLETE"}}),
+        ):
+            self.assertIsNone(result["link"])
 
     def test_legacy_proof_from_git_without_storage_config(self):
         old = seed()

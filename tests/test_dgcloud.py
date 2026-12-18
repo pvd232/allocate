@@ -414,7 +414,7 @@ class LeaseTests(unittest.TestCase):
 
     def test_release_rejects_foreign_projects_workloads_and_extra_disks(self):
         record = leases.admit(self.cloud, CPU, self.report)
-        self.assertTrue(record["name"].startswith("allocate-cpu-"))
+        self.assertTrue(record["name"].startswith("dgcloud-cpu-"))
         self.assertEqual(self.cloud.vm["labels"]["allocate-lease"], record["lease"])
         self.assertEqual(record["project"], self.cloud.project)
         self.assertEqual(

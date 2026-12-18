@@ -380,3 +380,67 @@ class RealSdkBootstrap(unittest.TestCase):
             self.assertTrue((folder / "configurations/config_default").is_file())
             self.assertFalse((Path(home) / "shared").exists())
             self.assertEqual(os.environ["CLOUDSDK_ACTIVE_CONFIG_NAME"], "work")
+
+
+class ShortcutMigration(unittest.TestCase):
+    def test_legacy_migration_and_switch(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(Path, "home", return_value=Path(tmp)),
+            patch.dict(os.environ, {}, clear=True),
+            patch.object(ssh_config, "_verify"),
+        ):
+            path = Path(tmp) / ".ssh/config"
+            path.parent.mkdir()
+            other = (
+                "Host dev work\n    HostName other\nHost *\n    ServerAliveInterval 5\n"
+            )
+            old = {
+                "project": "old-project",
+                "account": "old@example.org",
+                "zone": "us-west4-a",
+            }
+            new = dict(old, project="new-project", account="new@example.org")
+            with (
+                patch("shutil.which", return_value="/bin/gcloud"),
+                patch(
+                    "subprocess.run", return_value=subprocess.CompletedProcess([], 0)
+                ),
+            ):
+                block = ssh_config.alias("allocate-cpu-123-45", "1", short="cpu", **old)
+                path.write_text(block.replace("dgcloud cpu", "allocate cpu") + other)
+                ssh_config.sync("cpu", "allocate-cpu-456-78", "2", **new)
+                for kind in ("cpu", "gpu"):
+                    for label, scope in (("personal", new), ("work", old)):
+                        settings = config.Settings(
+                            label=label,
+                            profile=accounts.root() / ("login-" + label),
+                            project=scope["project"],
+                            account=scope["account"],
+                        )
+                        with accounts.credentials(settings):
+                            ssh_config.sync(
+                                kind, f"dgcloud-{kind}-789-10", "3", **scope
+                            )
+            state = {
+                "accounts": {
+                    "personal": dict(new, email=new["account"]),
+                    "work": dict(old, email=old["account"]),
+                }
+            }
+            for label in ("work", "personal", "work"):
+                ssh_config.select_routes(dict(state, active=label))
+                for kind in ("cpu", "gpu"):
+                    page = subprocess.check_output(
+                        ["ssh", "-G", "-F", path, kind],
+                        text=True,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    self.assertIn(
+                        "--account=" + state["accounts"][label]["account"], page
+                    )
+                    self.assertIn(
+                        "--project=" + state["accounts"][label]["project"], page
+                    )
+            self.assertIn("allocate-cpu-123-45", path.read_text())
+            self.assertTrue(path.read_text().endswith(other))

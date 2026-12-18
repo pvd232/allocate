@@ -309,7 +309,7 @@ def admit(cloud, req, report, *, check_cancel=None):
         raise RuntimeError("Placement belongs to a different project.")
     if not (req.build_source or req.test_image or cloud.service_account):
         raise ValueError("Configure a worker service account before provisioning.")
-    prefix = PREFIX[req.kind]
+    prefix = f"dgcloud-{req.kind}"
     name = f"{prefix}-{int(time.time())}-{secrets.randbits(48)}"
     record = {
         "project": cloud.project,

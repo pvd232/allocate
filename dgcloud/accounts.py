@@ -336,6 +336,9 @@ def run(kind, action, name=None, project=None):
         with tempfile.NamedTemporaryFile(mode="w", dir=base, delete=False) as stream:
             json.dump(state, stream)
         Path(stream.name).replace(base / "selection.json")
+        from . import ssh_config
+
+        ssh_config.select_routes(state)
         if old:
             shutil.rmtree(old)
             print(f"Removed {name} from dgcloud on this computer.")

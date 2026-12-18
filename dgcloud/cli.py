@@ -718,7 +718,7 @@ def dispatch(cli, args):
     if (
         args.kind in ("start", "stop", "update", "release")
         and args.target not in lifecycle.WORKLOAD
-        and not re.fullmatch(r"allocate-(?:gpu|cpu)-[0-9]+-[0-9]+", args.target)
+        and not re.fullmatch(r"(?:dgcloud|allocate)-(?:gpu|cpu)-[0-9]+-[0-9]+", args.target)
     ):
         cli.error(f"Use {nomenclature.TARGET_HELP}")
     project = getattr(args, "project", None)

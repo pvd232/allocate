@@ -1,6 +1,7 @@
 """Verify and atomically maintain project-scoped CPU and GPU SSH aliases."""
 
 import fcntl
+import hashlib
 import os
 import pwd
 import re
@@ -20,8 +21,8 @@ PREFIX = {kind: "allocate-" + kind for kind in ("cpu", "gpu")}
 
 def role(name):
     """Identify a dgcloud worker by its complete generated name."""
-    for short, prefix in PREFIX.items():
-        if re.fullmatch(rf"{prefix}-[0-9]+-[0-9]+", name):
+    for short in PREFIX:
+        if re.fullmatch(rf"(?:dgcloud|allocate)-{short}-[0-9]+-[0-9]+", name):
             return short
     raise ValueError("Use cpu, gpu or VM_NAME from dgcloud status.")
 
@@ -39,10 +40,90 @@ def _identity(project, account):
     return f"--project={project}", "--account=" + account.replace("%", "%%")
 
 
-def update(config, block, short, *, project, account, released=None):
+def _shared(short, project, account):
+    key = hashlib.sha256(f"{project}\0{account.lower()}".encode()).hexdigest()[:12]
+    return f"{short}-{project}-{key}"
+
+
+def _rename(block, short, host):
+    return block.replace(
+        f"# BEGIN dgcloud {short}\nHost {short}\n",
+        f"# BEGIN dgcloud {host}\nHost {host}\n",
+    ).replace(f"# END dgcloud {short}\n", f"# END dgcloud {host}\n")
+
+
+def _routes(text, short, active, identity=None):
+    """Keep the verified long aliases and give only the active one the short name."""
+    pattern = re.compile(
+        rf"^# BEGIN (allocate|dgcloud) ({short}(?:-[a-z0-9_-]+)?)\n"
+        rf"Host \2(?: {short})?\n((?:    [^\n]+\n)+)# END \1 \2\n",
+        re.MULTILINE,
+    )
+    seen = set()
+
+    def route(match):
+        host, body = match[2], match[3]
+        proxy = re.search(
+            rf"^    ProxyCommand .+ compute start-iap-tunnel (?:allocate|dgcloud)-{short}-[0-9]+-[0-9]+ %p --project=([a-z0-9-]+) --account=([a-zA-Z0-9@_.%+-]+) ",
+            body,
+            re.MULTILINE,
+        )
+        if not proxy or body.count("ProxyCommand ") != 1:
+            raise ValueError(f"Check the {short} proxy in ~/.ssh/config.")
+        if host == short:
+            host = _shared(short, proxy[1], proxy[2].replace("%%", "%"))
+        if host in seen:
+            raise ValueError(f"Duplicate SSH alias {host}")
+        seen.add(host)
+        selected = host == active and (
+            identity is None or identity == (proxy[1], proxy[2].replace("%%", "%"))
+        )
+        extra = " " + short if selected else ""
+        return (
+            f"# BEGIN dgcloud {host}\nHost {host}{extra}\n{body}# END dgcloud {host}\n"
+        )
+
+    return pattern.sub(route, text)
+
+
+def select_routes(state):
+    """Repoint existing shortcuts after switching accounts without contacting a VM."""
+    path = Path.home() / ".ssh/config"
+    if not path.exists():
+        return
+    directory = os.open(path.parent, os.O_RDONLY)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        if path.is_symlink():
+            raise ValueError("Refusing to replace a symlink at ~/.ssh/config.")
+        original = path.read_text()
+        result = original
+        label = state["active"]
+        for short in PREFIX:
+            active = (
+                f"{short}-{label}-{state['accounts'][label]['project']}"
+                if label
+                else None
+            )
+            row = state["accounts"][label] if label else None
+            identity = (row["project"], row["email"]) if row else None
+            result = _routes(result, short, active, identity)
+        if result != original:
+            with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+                candidate = Path(tmp) / "config"
+                candidate.write_text(result)
+                candidate.chmod(0o600)
+                if path.read_text() != original:
+                    raise RuntimeError("SSH configuration changed. Retry.")
+                os.replace(candidate, path)
+    finally:
+        os.close(directory)
+
+
+def update(config, block, short, *, project, account, released=None, host=None):
     """Edit just this client’s managed alias, preserving newer leases and user entries."""
-    begin, end = markers(short)
-    host = accounts.ssh_name(short)
+    host = host or accounts.ssh_name(short)
+    begin, end = f"# BEGIN dgcloud {host}\n", f"# END dgcloud {host}\n"
     if begin in config or end in config:
         before, _, rest = config.partition(begin)
         old, found, after = rest.partition(end)
@@ -54,7 +135,7 @@ def update(config, block, short, *, project, account, released=None):
         ):
             raise ValueError(f"Check the {short} markers in ~/.ssh/config.")
         proxy = re.search(
-            rf"^    ProxyCommand .+ compute start-iap-tunnel ({PREFIX[short]}-[0-9]+-[0-9]+) %p (.+)$",
+            rf"^    ProxyCommand .+ compute start-iap-tunnel ((?:allocate|dgcloud)-{short}-[0-9]+-[0-9]+) %p (.+)$",
             old,
             re.MULTILINE,
         )
@@ -221,21 +302,32 @@ def sync(
         if path.is_symlink():
             raise ValueError("Refusing to replace a symlink at ~/.ssh/config.")
         original = path.read_bytes() if path.exists() else b""
+        host = accounts.ssh_name(short)
+        if host == short:
+            host = _shared(short, project, account)
+            block = _rename(block, short, host)
+        normalized = _routes(original.decode(), short, None)
+        if re.search(
+            rf"(?im)^\s*host[ \t=]+(?:[^\n]*[ \t])?{short}(?:[ \t]|$)", normalized
+        ):
+            raise ValueError(f"Found an unmanaged {short} alias. Check ~/.ssh/config.")
         result = update(
-            original.decode(),
+            normalized,
             block,
             short,
             project=project,
             account=account,
             released=released,
-        ).encode()
+            host=host,
+        )
+        result = _routes(result, short, host).encode()
         if not vm and result == original:
             return
         with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
             candidate = Path(tmp) / "config"
             candidate.write_bytes(result)
             candidate.chmod(0o600)
-            command = ["ssh", "-G", "-F", candidate, accounts.ssh_name(short)]
+            command = ["ssh", "-G", "-F", candidate, host]
             if vm:
                 # Test the candidate itself, with no forwarded agent or reused socket.
                 command = [
@@ -250,7 +342,7 @@ def sync(
                     "BatchMode=yes",
                     "-o",
                     "ConnectTimeout=10",
-                    accounts.ssh_name(short),
+                    host,
                 ]
                 _verify(command, vm, short, zone)
             else:

@@ -33,7 +33,7 @@ For a GPU, choose a time limit or supply one in your project configuration. The 
 dgcloud gpu --spot --duration 4h
 ```
 
-Use the SSH command printed at launch. Each saved account and project has its own shortcut, such as `ssh cpu-personal-research-lab`. The SSH shortcut lives on the computer that ra dgcloud. To connect from another computer, run `dgcloud ssh cpu` or `dgcloud ssh gpu` there. For multiple matching workers, supply the full `VM_NAME` shown by `dgcloud status`. The launch receipt labels this identifier **VM name**.
+Use the SSH command printed at launch. Each saved account and project has its own shortcut, such as `ssh cpu-personal-research-lab`. The short aliases `ssh cpu` and `ssh gpu` follow account and project switches made through dgcloud. After an external gcloud switch or an upgrade from Allocate, refresh an existing worker with `dgcloud ssh cpu` or `dgcloud ssh gpu`. To connect from another computer, run `dgcloud ssh cpu` or `dgcloud ssh gpu` there. For multiple matching workers, supply the full `VM_NAME` shown by `dgcloud status`. The launch receipt labels this identifier **VM name**.
 
 ### Git access over SSH
 

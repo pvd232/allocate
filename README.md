@@ -235,12 +235,12 @@ Commit and push only that archive on `image-recipes`. Verify the published diges
 
 Project launches automatically create or reuse a private recovery bucket for your Google account and selected project. Preview the destination with `dgcloud cpu --plan`. Bare VMs skip storage setup.
 
-A private VIPER destination in the selected project stays in use. If the committed bucket belongs to a different project or returns 403 or 404, dgcloud uses your account’s bucket in the selected project. Only the VM sees the override. A local Git filter keeps the original bucket in commits and recovery patches. Existing objects stay in their original bucket.
+After an account or project switch, dgcloud reads the checkout’s committed VIPER settings again on the next command. Outside a checkout it selects the account and project default. A private VIPER destination in the selected project stays in use. If the committed bucket belongs to a different project or returns 403 or 404, dgcloud uses your account’s bucket in the selected project. Only the VM sees the override. A local Git filter keeps the original bucket in commits and recovery patches. Existing objects stay in their original bucket.
 
 | Command | Effect |
 | --- | --- |
-| `dgcloud bucket` | List your managed buckets in the selected project |
-| `dgcloud bucket inspect` | Show your default bucket |
+| `dgcloud bucket` | Show the active bucket first with `*`, followed by other managed buckets |
+| `dgcloud bucket inspect` | Inspect the active bucket |
 | `dgcloud bucket create` | Prepare storage ahead of launch |
 | `dgcloud bucket update` | Repair worker access |
 | `dgcloud bucket delete BUCKET_NAME --plan` | Preview deletion of an empty managed bucket |
@@ -269,7 +269,7 @@ The worker checks the active branch when the service starts, every five minutes 
 | `dgcloud save --status` | Show the notification setting and latest verified autosave ID |
 | `dgcloud save --watch` | Turn on future periodic save messages in worker terminals |
 | `dgcloud save --hush` | Turn those messages off while saves continue |
-| `dgcloud restore --all` | List your recovery history in the default bucket, even after the VM is gone |
+| `dgcloud restore --all` | List recovery history across branches in the active bucket |
 
 The settings return immediately and persist on that worker. From the launch computer, add a target such as `dgcloud save cpu --watch` to select specific running workers. Spot reclamation triggers an emergency check and always attempts to broadcast its result. Managed buckets expire recovery archives after 30 days. Stashes and other branches require separate backups.
 

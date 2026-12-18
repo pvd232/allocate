@@ -304,6 +304,37 @@ class SetupTests(unittest.TestCase):
             self.assertIn("updated", rows["VIPER config"]["detail"])
             self.assertTrue(all(method == "GET" for method, _ in self.cloud.calls))
 
+    def test_committed_bucket_denied_uses_active_project_without_rewriting(self):
+        self.path.write_text(CONFIG)
+        from dgcloud import buckets
+
+        active = buckets.default(self.cloud)
+        info = {
+            "name": active,
+            "projectNumber": "42",
+            "iamConfiguration": {
+                "uniformBucketLevelAccess": {"enabled": True},
+                "publicAccessPrevention": "enforced",
+            },
+        }
+        with (
+            patch.object(viper_setup, "_head_config", return_value=CONFIG.encode()),
+            patch.object(
+                self.cloud,
+                "call",
+                side_effect=[
+                    ApiError(403, "denied"),
+                    info,
+                    {"projectNumber": "42"},
+                    {},
+                ],
+            ),
+        ):
+            rows = self.check_rows(viper_setup.inspect(self.repo, self.cloud))
+        self.assertIn(active, rows["VIPER config"]["detail"])
+        self.assertEqual(rows["VIPER bucket"]["status"], "ok")
+        self.assertEqual(self.path.read_text(), CONFIG)
+
     def test_only_explicit_apply_can_create_storage(self):
         for value in (False, None, "false", 1):
             with self.subTest(value=value):

@@ -159,7 +159,7 @@ EXAMPLES = {
     "restore": [
         (
             "restore --all",
-            "Show your default recovery bucket and save IDs from any directory",
+            "Show your active recovery bucket and save IDs from any directory",
         ),
         ("restore --list", "Find save IDs for this branch"),
         ("restore --plan", "Check the latest compatible save"),
@@ -209,10 +209,10 @@ EXAMPLES = {
         ),
     ],
     "bucket": [("bucket", "List your buckets in this project")],
-    "bucket list": [("bucket list --json", "List managed buckets as JSON")],
-    "bucket inspect": [("bucket inspect --json", "Inspect your default bucket")],
+    "bucket list": [("bucket list --json", "List the active and managed buckets as JSON")],
+    "bucket inspect": [("bucket inspect --json", "Inspect the active bucket")],
     "bucket create": [
-        ("bucket create", "Prepare your default bucket"),
+        ("bucket create", "Prepare the active managed bucket"),
         ("bucket create --plan --json", "Preview creation"),
     ],
     "bucket update": [

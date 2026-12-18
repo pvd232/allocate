@@ -7,7 +7,7 @@ import subprocess
 import tomllib
 from pathlib import Path
 
-from . import project
+from . import buckets, project
 from .environment import viper_settings
 
 _ERRORS = (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError)
@@ -165,6 +165,20 @@ def _run(repo, cloud, *, opt_in, apply):
                     "Configure GCS in viper.toml and run dgcloud doctor viper.",
                 )
             ]
+        # Keep the local TOML intact when this checkout belongs to another project.
+        if committed is not None:
+            active = buckets.select(
+                cloud, viper_settings(tomllib.loads(committed.decode()))[0]
+            )
+            if active != name:
+                findings.append(
+                    _finding(
+                        "VIPER local config",
+                        "warning",
+                        f"Local gs://{name} differs from the launch destination.",
+                    )
+                )
+                name = active
         detail = f"{destination} · gs://{name}/{prefix}"
         if not new:
             findings.append(_finding(stage, "ok", detail))
@@ -181,7 +195,10 @@ def _run(repo, cloud, *, opt_in, apply):
         fix = "Check bucket ownership, uniform access and public access prevention. Run dgcloud doctor viper."
         url = f"{project.STORAGE}/{name}"
         if apply:
-            project.bucket(cloud, name)
+            if committed is not None and name == buckets.default(cloud):
+                buckets.ensure(cloud, name)
+            else:
+                project.bucket(cloud, name)
         else:
             info = cloud.call(url, missing=True)
             if info is None:

@@ -97,6 +97,14 @@ class Discovery(WorkerCase):
             self.assertIn(restore.recovery_id(item["name"]), out.getvalue())
         self.assertNotIn(restore.recovery_id(self.pages[1][1]["name"]), out.getvalue())
 
+    def test_all_uses_same_checkout_bucket_as_launch(self):
+        with (
+            patch.object(restore, "_rows", return_value=[]) as rows,
+            redirect_stdout(io.StringIO()),
+        ):
+            restore.run(self.cloud, self.repo, SimpleNamespace(all=True, json=False))
+        rows.assert_called_once_with(self.cloud, "original-bucket", None, True)
+
     def test_project_quota(self):
         """Scope project metadata and permission reads to the selected project."""
         with patch.object(Cloud, "refresh"):

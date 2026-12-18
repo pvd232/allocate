@@ -5,7 +5,7 @@ from urllib.parse import urlencode
 
 from . import ownership, project
 from .cloud import ApiError
-from .environment import valid_bucket_name
+from .environment import valid_bucket_name, viper_bucket
 
 
 def labels(cloud):
@@ -35,6 +35,11 @@ def select(cloud, configured):
                 project.verify_bucket(configured, info, owner)
                 return configured
     return default(cloud)
+
+
+def checkout(cloud, repo):
+    """Resolve HEAD on every invocation, using the same rules as a new launch."""
+    return select(cloud, viper_bucket(repo, "HEAD") if repo else None)
 
 
 def _managed(cloud, info):
@@ -94,7 +99,7 @@ def ensure(cloud, name, *, create=True):
 def parser(group):
     actions = group.add_subparsers(dest="action", metavar="COMMAND")
     for action, help in (
-        ("list", "List your managed buckets"),
+        ("list", "Show the active bucket and other managed buckets"),
         ("inspect", "Show bucket details"),
         ("create", "Create private storage and enable worker access"),
         ("update", "Repair worker access"),
@@ -116,7 +121,9 @@ def parser(group):
 
 def run(cloud, args):
     action = args.action
-    name = getattr(args, "bucket", None) or default(cloud)
+    explicit = getattr(args, "bucket", None)
+    name = explicit or checkout(cloud, getattr(args, "repository", None))
+    fallback = default(cloud)
     if not valid_bucket_name(name):
         raise ValueError("Invalid bucket name")
     url = f"{project.STORAGE}/{name}"
@@ -125,12 +132,24 @@ def run(cloud, args):
         query = {"project": cloud.project}
         while True:
             page = cloud.call(project.STORAGE + "?" + urlencode(query))
-            rows.extend(row for row in page.get("items", []) if _managed(cloud, row))
+            for row in page.get("items", []):
+                active = row["name"] == name
+                if _managed(cloud, row) or (active and name != fallback):
+                    rows.append(dict(row, active=active))
             if not page.get("nextPageToken"):
                 break
             query["pageToken"] = page["nextPageToken"]
+        rows.sort(key=lambda row: (not row["active"], row["name"]))
+        if not rows or not rows[0]["active"]:
+            rows.insert(0, {"name": name, "active": True, "listed": False})
         result = rows
-        message = "\n".join("gs://" + row["name"] for row in rows) or "No buckets"
+        message = "\n".join(
+            ("* " if row["active"] else "  ")
+            + "gs://"
+            + row["name"]
+            + (" (not listed in project)" if row.get("listed") is False else "")
+            for row in rows
+        )
     elif action in ("create", "update"):
         result = (
             {"name": name, "plan": True}
@@ -140,15 +159,15 @@ def run(cloud, args):
         message = f"Would {action} gs://{name}" if args.plan else f"Ready · gs://{name}"
     else:
         result = cloud.call(url)
-        if (
-            str(result["projectNumber"]) != project.project_number(cloud)
-            or result["name"] != name
-        ):
+        number = project.project_number(cloud)
+        if str(result["projectNumber"]) != number or result["name"] != name:
             raise ValueError("Bucket belongs to another project")
         message = (
             f"gs://{name} · {result.get('location')} · {result.get('storageClass')}"
         )
-        if not _managed(cloud, result):
+        if action == "inspect" and not explicit and name != fallback:
+            project.verify_bucket(name, result, number)
+        elif not _managed(cloud, result):
             raise ValueError("Bucket belongs to a different user or is unmanaged")
         if action == "delete":
             if cloud.call(url + "/o?maxResults=1&versions=true").get("items"):

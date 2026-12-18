@@ -140,6 +140,23 @@ class Accounts(unittest.TestCase):
         self.assertEqual(source.read_text(), original)
         self.assertFalse((folder / "active_config").exists())
 
+    def test_shared_project_switch_is_verified_before_persisting(self):
+        folder = Path(os.environ["CLOUDSDK_CONFIG"]) / "configurations"
+        folder.mkdir(parents=True)
+        source = folder / "config_default"
+        source.write_text(
+            "[core]\naccount = user@example.org\nproject = first-project\n"
+        )
+        with patch(
+            "subprocess.check_output", side_effect=["second-project", "mismatch"]
+        ):
+            self.invoke("project switch second-project")
+            self.assertEqual(config.resolve().project, "second-project")
+            with self.assertRaises(ValueError):
+                self.invoke("project switch denied-project")
+        self.assertEqual(config.resolve().project, "second-project")
+        self.assertIn("first-project", source.read_text())
+
     def test_private_login_cannot_be_rebound(self):
         self.invoke("account add research")
         before = accounts.selection().read_bytes()

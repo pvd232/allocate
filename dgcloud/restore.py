@@ -226,7 +226,9 @@ def run(cloud, repo, args):
         source = None if wide else worker.prepare(repo, None, directory, bundle=False)
         if wide or args.list:
             bucket = (
-                buckets.default(cloud) if wide else buckets.select(cloud, source.bucket)
+                buckets.checkout(cloud, repo)
+                if wide
+                else buckets.select(cloud, source.bucket)
             )
             rows = _rows(cloud, bucket, source, True)
             if args.json:

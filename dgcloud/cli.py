@@ -584,7 +584,7 @@ def parse_cli(argv):
     mode.add_argument(
         "--all",
         action="store_true",
-        help="Show the default recovery bucket and your save IDs across all branches, without a checkout",
+        help="Show saves across branches in the active recovery bucket, also outside a checkout",
     )
     mode.add_argument(
         "--list", action="store_true", help="List saves for the current branch"
@@ -901,6 +901,7 @@ def _run_configured(cli, args, settings, repo, launching):
         with tempfile.TemporaryDirectory() as directory:
             return launch(args, cloud, Path(directory))
     if args.kind == "bucket":
+        args.repository = repo
         return buckets.run(cloud, args)
     if args.kind == "image":
         return images.run(cloud, args)

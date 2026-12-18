@@ -370,7 +370,7 @@ def run(kind, action, name=None, project=None, *, email=None):
     base.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (base / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        state = choices() if kind == "account" and action == "switch" else read()
+        state = choices() if action == "switch" else read()
         entries = state["accounts"]
         old = None
         if action == "add":
@@ -396,10 +396,28 @@ def run(kind, action, name=None, project=None, *, email=None):
         elif kind == "project":
             row = selected(state)
             if row.get("shared"):
-                raise ValueError(
-                    "Use dgcloud account NAME to select a gcloud configuration."
-                )
-            row["project"] = choose(directory(row), project, row["email"])
+                if not project:
+                    project = input("Project ID: ").strip()
+                config._validate("project", project, config._PROJECT)
+                found = subprocess.check_output(
+                    [
+                        "gcloud",
+                        "projects",
+                        "describe",
+                        project,
+                        "--configuration=" + state["active"],
+                        "--account=" + row["email"],
+                        "--format=value(projectId)",
+                        "--quiet",
+                    ],
+                    text=True,
+                    timeout=30,
+                ).strip()
+                if found != project:
+                    raise ValueError("Google could not verify that project.")
+                row["project"] = project
+            else:
+                row["project"] = choose(directory(row), project, row["email"])
         elif name not in entries:
             raise ValueError("Unknown account. Run dgcloud account list.")
         elif action == "remove":

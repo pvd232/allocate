@@ -1,9 +1,10 @@
 """Exercise bucket routing, creation, worker grants and deletion offline."""
 
 import io
+import json
 import unittest
 from contextlib import redirect_stdout
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from dgcloud import buckets, project
 from dgcloud.cli import parse_cli
@@ -28,6 +29,49 @@ class BucketTests(unittest.TestCase):
         with redirect_stdout(io.StringIO()) as out:
             buckets.run(self.cloud, args)
         return out.getvalue()
+
+    def test_active_viper_bucket_precedes_other_managed_buckets(self):
+        _, args = parse_cli(["bucket", "list", "--json"])
+        args.repository = "checkout"
+        self.cloud.call.side_effect = [
+            STORE,
+            self.number,
+            {"items": [self.info], "nextPageToken": "more"},
+            {"items": [STORE, {"name": "unrelated"}]},
+            STORE,
+            {"projectNumber": "999"},
+            {"items": []},
+        ]
+        with patch.object(buckets, "viper_bucket", return_value=STORE["name"]):
+            with redirect_stdout(io.StringIO()) as out:
+                buckets.run(self.cloud, args)
+            rows = json.loads(out.getvalue())
+            self.assertEqual(
+                [(r["name"], r["active"]) for r in rows],
+                [(STORE["name"], True), (self.name, False)],
+            )
+            self.cloud.project = "different-project"
+            with redirect_stdout(io.StringIO()) as out:
+                buckets.run(self.cloud, args)
+            rows = json.loads(out.getvalue())
+            self.assertEqual(
+                rows,
+                [
+                    {
+                        "name": buckets.default(self.cloud),
+                        "active": True,
+                        "listed": False,
+                    }
+                ],
+            )
+            self.assertNotEqual(rows[0]["name"], self.name)
+
+    def test_account_change_does_not_expose_previous_owners_bucket(self):
+        self.cloud.account = "another@example.org"
+        self.cloud.call.return_value = {"items": [self.info]}
+        result = self.run_cli("list")
+        self.assertNotIn(self.name, result)
+        self.assertIn(buckets.default(self.cloud), result)
 
     def test_scope(self):
         self.cloud.call.side_effect = [
@@ -131,7 +175,7 @@ class BucketTests(unittest.TestCase):
             {},
             None,
         ]
-        self.assertEqual(self.run_cli().strip(), "gs://" + self.name)
+        self.assertEqual(self.run_cli().strip(), "* gs://" + self.name)
         self.assertIn(self.name, self.run_cli("inspect"))
         with self.assertRaisesRegex(ValueError, "unmanaged"):
             self.run_cli("delete", "other-bucket")

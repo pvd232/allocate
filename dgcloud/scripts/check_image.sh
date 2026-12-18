@@ -3,6 +3,7 @@
 set -euo pipefail
 case ${1:-verify} in
     seed)
+        bash "$(dirname "$0")/build_tools.sh"
         export PATH="$PWD:$PATH"
         export UV_PYTHON_INSTALL_DIR="$2/python" UV_CACHE_DIR="$2/cache"
         export UV_PROJECT_ENVIRONMENT="$2/check" UV_LINK_MODE=hardlink
@@ -16,7 +17,7 @@ case ${1:-verify} in
     *) exit 2 ;;
 esac
 uv python install --no-bin
-uv sync --locked --no-install-project --no-build --quiet
+uv sync --locked --no-install-project --quiet
 
 # Include the project's build dependencies without executing the build backend.
 python3 -I - <<'PYTHON'
@@ -30,7 +31,7 @@ requirements = project.get("build-system", {}).get("requires", [])
 if requirements:
     env = Path(os.environ["UV_PROJECT_ENVIRONMENT"])
     subprocess.run([
-        "uv", "pip", "install", "--no-build", "--python", str(env / "bin/python"),
+        "uv", "pip", "install", "--python", str(env / "bin/python"),
         "--target", str(env / "build-check"), "--", *requirements,
     ], check=True)
 PYTHON

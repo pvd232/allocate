@@ -21,6 +21,7 @@ if [[ $match != exact ]] || ! UV_OFFLINE=1 install_locked "$@"; then
     if [[ $match == exact ]]; then
         echo "Retrying Python setup with package access." >&2
     fi
+    bash "$(dirname "$0")/build_tools.sh"
     install_locked "$@" || { status=$?; cat "$log" >&2; exit "$status"; }
 fi
 python3 -IB "$(dirname "$0")/../environment.py" --python

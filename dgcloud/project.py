@@ -30,7 +30,13 @@ RECOVERY_PERMISSIONS = (
 )
 DEBIAN = "projects/debian-cloud/global/images/family/debian-12"
 MANIFESTS = ("pyproject.toml", "uv.lock", ".python-version")
-RECIPE = ("build_image.sh", "claim_image.sh", "install_uv.sh", "check_image.sh")
+RECIPE = (
+    "build_image.sh",
+    "claim_image.sh",
+    "install_uv.sh",
+    "build_tools.sh",
+    "check_image.sh",
+)
 TUNNEL_RECIPE = (
     "check_tunnel.sh",
     "tunnel_tools.py",

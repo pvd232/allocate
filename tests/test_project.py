@@ -2,6 +2,7 @@
 
 import contextlib
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -172,7 +173,13 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(set(files), {*p.RECIPE, *p.MANIFESTS})
         self.assertEqual(
             p.RECIPE,
-            ("build_image.sh", "claim_image.sh", "install_uv.sh", "check_image.sh"),
+            (
+                "build_image.sh",
+                "claim_image.sh",
+                "install_uv.sh",
+                "build_tools.sh",
+                "check_image.sh",
+            ),
         )
         for script in p.RECIPE:
             with self.subTest(script=script):
@@ -182,7 +189,7 @@ class ProjectTests(unittest.TestCase):
                 )
                 subprocess.run(["bash", "-n", p.SCRIPTS / script], check=True)
 
-    def test_seed_uses_locked_wheels_and_caches_build_requirements(self):
+    def test_seed_allows_locked_source_builds_and_caches_build_requirements(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             (root / "pyproject.toml").write_text(
@@ -201,10 +208,57 @@ class ProjectTests(unittest.TestCase):
                 (root / "commands").read_text().splitlines(),
                 [
                     "python install --no-bin",
-                    "sync --locked --no-install-project --no-build --quiet",
-                    f"pip install --no-build --python {seed}/check/bin/python --target {seed}/check/build-check -- setuptools>=75 wheel",
+                    "sync --locked --no-install-project --quiet",
+                    f"pip install --python {seed}/check/bin/python --target {seed}/check/build-check -- setuptools>=75 wheel",
                 ],
             )
+
+    def test_locked_source_prerequisites(self):
+        for name, source, expected in (
+            ("demo", 'registry = "https://pypi.org/simple"', []),
+            ("viper-provenance", 'url = "https://github.com/example/viper.whl"', []),
+            (
+                "demo",
+                'git = "https://github.com/example/demo.git#abc"',
+                ["git", "build-essential"],
+            ),
+            (
+                "viper-provenance",
+                'url = "https://github.com/pvd232/viper/archive/abc.tar.gz"',
+                ["git", "build-essential", "clang", "elan", "zstd"],
+            ),
+            (
+                "viper-provenance",
+                'git = "https://github.com/pvd232/viper.git#abc"',
+                ["git", "build-essential", "clang", "elan", "zstd"],
+            ),
+        ):
+            with self.subTest(source=source), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "uv.lock").write_text(
+                    f'[[package]]\nname = "{name}"\nsource = {{ {source} }}\n'
+                )
+                (root / "python3").symlink_to(sys.executable)
+                sudo = root / "sudo"
+                sudo.write_text('#!/bin/bash\necho "$*" >> commands\n')
+                sudo.chmod(0o700)
+                subprocess.run(
+                    ["/bin/bash", p.SCRIPTS / "build_tools.sh"],
+                    cwd=root,
+                    env={"PATH": str(root)},
+                    check=True,
+                )
+                commands = root / "commands"
+                if expected:
+                    self.assertEqual(
+                        commands.read_text()
+                        .splitlines()[-1]
+                        .split("--no-install-recommends ")[1]
+                        .split(),
+                        expected,
+                    )
+                else:
+                    self.assertFalse(commands.exists())
 
     def test_uv_verification_failure_stops_before_extraction(self):
         # Stub network and checksum commands, and mark any attempt to use the archive.

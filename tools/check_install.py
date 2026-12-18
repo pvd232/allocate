@@ -37,6 +37,7 @@ REQUIRED = {
     "dgcloud/compute-skus.csv",
     "dgcloud/nat.yaml",
     "dgcloud/scripts/build_image.sh",
+    "dgcloud/scripts/build_tools.sh",
     "dgcloud/scripts/check_image.sh",
     "dgcloud/scripts/claim_image.sh",
     "dgcloud/scripts/install_uv.sh",

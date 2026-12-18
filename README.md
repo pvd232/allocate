@@ -211,8 +211,8 @@ A private VIPER destination in the selected project stays in use. If the committ
 | `dgcloud bucket inspect` | Show your default bucket |
 | `dgcloud bucket create` | Prepare storage ahead of launch |
 | `dgcloud bucket update` | Repair worker access |
-| `dgcloud bucket delete BUCKET_NAME` | Preview deletion of an empty managed bucket |
-| `dgcloud bucket delete BUCKET_NAME --apply` | Delete that empty bucket |
+| `dgcloud bucket delete BUCKET_NAME --plan` | Preview deletion of an empty managed bucket |
+| `dgcloud bucket delete BUCKET_NAME` | Delete that empty bucket |
 
 From the same checkout on your laptop, release today's worker and resume on a fresh one tomorrow. Release saves first. Preview a snapshot with `dgcloud save cpu --plan`. To take an extra snapshot while you work, run `dgcloud save cpu` from the laptop or `dgcloud save` on the worker.
 

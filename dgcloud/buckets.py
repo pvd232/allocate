@@ -84,7 +84,7 @@ def parser(group):
         ("inspect", "Show bucket details"),
         ("create", "Create private storage and enable worker access"),
         ("update", "Repair worker access"),
-        ("delete", "Preview removal of an empty managed bucket"),
+        ("delete", "Delete an empty managed bucket"),
     ):
         cmd = actions.add_parser(
             action, help=help, description=help, allow_abbrev=False
@@ -93,13 +93,9 @@ def parser(group):
             cmd.add_argument(
                 "bucket", nargs=None if action == "delete" else "?", help="Bucket name"
             )
-        if action in ("create", "update"):
+        if action in ("create", "update", "delete"):
             cmd.add_argument(
                 "--plan", action="store_true", help="Preview without changes"
-            )
-        if action == "delete":
-            cmd.add_argument(
-                "--apply", action="store_true", help="Delete the empty bucket"
             )
         cmd.add_argument("--json", action="store_true", help="Print JSON")
 
@@ -143,7 +139,7 @@ def run(cloud, args):
         if action == "delete":
             if cloud.call(url + "/o?maxResults=1&versions=true").get("items"):
                 raise ValueError("Bucket contains data")
-            if args.apply:
+            if not args.plan:
                 cloud.call(
                     url
                     + "?ifMetagenerationMatch="
@@ -151,9 +147,7 @@ def run(cloud, args):
                     "DELETE",
                 )
             message = (
-                f"Deleted gs://{name}"
-                if args.apply
-                else f"Would delete gs://{name} · use --apply"
+                f"Deleted gs://{name}" if not args.plan else f"Would delete gs://{name}"
             )
-            result = {"name": name, "deleted": args.apply}
+            result = {"name": name, "deleted": not args.plan}
     print(json.dumps(result) if args.json else message)

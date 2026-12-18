@@ -104,11 +104,11 @@ class BucketTests(unittest.TestCase):
         self.assertEqual(self.run_cli().strip(), "gs://" + self.name)
         self.assertIn(self.name, self.run_cli("inspect"))
         with self.assertRaisesRegex(ValueError, "unmanaged"):
-            self.run_cli("delete", "other-bucket", "--apply")
+            self.run_cli("delete", "other-bucket")
         with self.assertRaisesRegex(ValueError, "contains data"):
-            self.run_cli("delete", self.name, "--apply")
-        self.assertIn("Would delete", self.run_cli("delete", self.name))
-        self.assertIn("Deleted", self.run_cli("delete", self.name, "--apply"))
+            self.run_cli("delete", self.name)
+        self.assertIn("Would delete", self.run_cli("delete", self.name, "--plan"))
+        self.assertIn("Deleted", self.run_cli("delete", self.name))
         self.cloud.call.assert_called_with(
             project.STORAGE + "/" + self.name + "?ifMetagenerationMatch=3", "DELETE"
         )

@@ -216,8 +216,8 @@ EXAMPLES = {
         ("bucket update --plan --json", "Preview the repair"),
     ],
     "bucket delete": [
-        ("bucket delete BUCKET_NAME", "Preview deletion"),
-        ("bucket delete BUCKET_NAME --apply --json", "Remove an empty managed bucket"),
+        ("bucket delete BUCKET_NAME --plan", "Preview deletion"),
+        ("bucket delete BUCKET_NAME --json", "Remove an empty managed bucket"),
     ],
     "image": [
         ("image", "List managed CPU images"),

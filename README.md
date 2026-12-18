@@ -246,6 +246,8 @@ The settings return immediately and persist on that worker. From the launch comp
 
 Recovery keeps unpublished commits on the launch branch, staged and unstaged edits, eligible untracked source files and VIPER pointers. New source files restore as untracked. A skipped file leaves the rest of the save intact. Check `dgcloud save --plan` on the worker for counts. A partial save prevents automatic deletion by `dgcloud release`. Lease expiry still deletes the VM.
 
+CPU, GPU and local restores automatically fetch published VIPER snapshots into the project cache. dgcloud uses the launch commit's VIPER workspace and the selected recovery bucket. Local restores use the project's `.venv/bin/python`. Missing pointers produce a warning. A failed download or verification stops the restore after Git recovery. Previews and history listings skip downloads of VIPER artifacts.
+
 If a release stops, the worker can still incur charges. Resolve the reported problem and retry. Use `--no-save` only after preserving your work elsewhere. Read the [recovery checklist](docs/recovery.md) for limits, storage permissions and troubleshooting.
 
 ## Verification

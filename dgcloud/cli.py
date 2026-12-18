@@ -567,7 +567,7 @@ def parse_cli(argv):
         "restore",
         help="List recovery bucket saves (--all) or restore a save",
         description=(
-            "Restore commits, tracked edits and VIPER pointers in a clean checkout. "
+            "Restore Git changes and fetch published VIPER snapshots into the project cache. "
             "Use dgcloud cpu --restore or dgcloud gpu --restore --duration 4h to resume on a new worker."
         ),
     )

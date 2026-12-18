@@ -4,8 +4,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from allocator import gcp_setup, network
-from allocator.cloud import ApiError
+from dgcloud import gcp_setup, network
+from dgcloud.cloud import ApiError
 
 PLANNING = (
     "compute.advice.capacity",
@@ -465,6 +465,22 @@ class SetupTests(unittest.TestCase):
             self.cloud.writes[0][0].endswith("/cloudbilling.googleapis.com:enable")
         )
 
+    @patch("dgcloud.gcp_setup.time.sleep")
+    def test_billing_activation_delay(self, sleep):
+        self.cloud.enabled.discard("cloudbilling.googleapis.com")
+        actual = self.cloud.call
+        failures = [1, 2]
+
+        def delayed(url, *args, **kwargs):
+            if url.endswith("/billingInfo") and failures:
+                failures.pop()
+                raise ApiError(403, "activation pending")
+            return actual(url, *args, **kwargs)
+
+        with patch.object(self.cloud, "call", side_effect=delayed):
+            self.assertEqual(self.findings(True)["billing"], "ok")
+        sleep.assert_called_once_with(1)
+
     def test_iam_api_pending_blocks_worker_creation(self):
         self.cloud.enabled.remove("iam.googleapis.com")
         self.cloud.pending = True
@@ -509,7 +525,7 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(len(self.cloud.writes), 2)
         self.assertTrue(self.cloud.writes[1][0].endswith("/serviceAccounts"))
 
-    @patch("allocator.gcp_setup.time.sleep")
+    @patch("dgcloud.gcp_setup.time.sleep")
     def test_waits_for_named_activation_before_creating_worker(self, sleep):
         api = "iam.googleapis.com"
         self.cloud.enabled.remove(api)

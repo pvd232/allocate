@@ -10,9 +10,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from allocator import iap, network
+from dgcloud import iap, network
 
-CLI = Path(__file__).resolve().parents[1] / "allocator/cli.py"
+CLI = Path(__file__).resolve().parents[1] / "dgcloud/cli.py"
 PROJECT = "research-lab"
 WORKER = f"training@{PROJECT}.iam.gserviceaccount.com"
 GRANT = {
@@ -128,7 +128,7 @@ class WorkerAccess(unittest.TestCase):
         )
         with (
             patch.object(iap.subprocess, "run", return_value=failed) as run,
-            self.assertRaisesRegex(RuntimeError, "allocate init --admin"),
+            self.assertRaisesRegex(RuntimeError, "dgcloud init --admin"),
         ):
             iap.setup(cloud)
         run.assert_called_once()
@@ -138,7 +138,7 @@ class WorkerAccess(unittest.TestCase):
         for greeting in (b"SSH-2.0-OpenSSH_9.6\r\n", b""):
             with (
                 patch(
-                    "allocator.preempt.metadata",
+                    "dgcloud.preempt.metadata",
                     side_effect=[("cpu", None), ("zones/us-east4-a", None)],
                 ),
                 patch.object(iap.subprocess, "Popen") as popen,
@@ -195,8 +195,8 @@ class WorkerAccess(unittest.TestCase):
                 patch.object(iap, "verify", side_effect=AssertionError),
                 patch.object(iap, "setup", side_effect=AssertionError),
                 patch.object(network, "setup", side_effect=AssertionError),
-                patch("allocator.worker.package"),
-                patch("allocator.worker.select_image", return_value=(None, None, None)),
+                patch("dgcloud.worker.package"),
+                patch("dgcloud.worker.select_image", return_value=(None, None, None)),
                 patch.dict(
                     launch.__globals__,
                     placement=Mock(return_value={"ranked": [{"source": "standard"}]}),
@@ -211,7 +211,7 @@ class WorkerAccess(unittest.TestCase):
                         launch(args, host(), Path("."))
 
     def test_terminal_denial_does_not_repeat_ssh(self):
-        from allocator import project
+        from dgcloud import project
 
         failed = subprocess.CompletedProcess([], 1, stderr=b"4033: not authorized")
         with (

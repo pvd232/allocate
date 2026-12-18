@@ -9,9 +9,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from allocator import leases
-from allocator import lifecycle as lc
-from allocator.ownership import owner_id
+from dgcloud import leases
+from dgcloud import lifecycle as lc
+from dgcloud.ownership import owner_id
 
 
 def at(t):

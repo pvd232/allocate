@@ -7,7 +7,7 @@ from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
 
-from allocator import leases
+from dgcloud import leases
 
 PROJECT = "example-project"
 ACCOUNT = "operator@example.invalid"

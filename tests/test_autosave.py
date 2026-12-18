@@ -8,7 +8,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from allocator import autosave
+from dgcloud import autosave
 
 
 class Autosave(unittest.TestCase):
@@ -31,7 +31,7 @@ class Autosave(unittest.TestCase):
 
     def save(self, argv, *, check, timeout):
         self.assertEqual(
-            argv, [Path.home() / ".local/bin/allocate", "save", "--instance-id", "42"]
+            argv, [Path.home() / ".local/bin/dgcloud", "save", "--instance-id", "42"]
         )
         self.assertTrue(check)
         self.assertTrue(0 < timeout <= 180)
@@ -48,7 +48,7 @@ class Autosave(unittest.TestCase):
         def fail_first(*args, **kwargs):
             self.save(*args, **kwargs)
             if len(self.attempts) == 1:
-                raise subprocess.CalledProcessError(1, "allocate save")
+                raise subprocess.CalledProcessError(1, "dgcloud save")
 
         self.command.side_effect = fail_first
         autosave.schedule("42", 4600, 3600)

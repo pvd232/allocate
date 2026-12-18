@@ -1,4 +1,4 @@
-"""Run the printed examples through allocate's entry point with isolated services."""
+"""Run the printed examples through dgcloud's entry point with isolated services."""
 
 import io
 import json
@@ -13,12 +13,12 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
-from allocator import __version__, lifecycle, onboarding, restore
-from allocator.config import Settings
-from allocator.examples import EXAMPLES
-from allocator.worker import Source, tunnel_label
+from dgcloud import __version__, lifecycle, onboarding, restore
+from dgcloud.config import Settings
+from dgcloud.examples import EXAMPLES
+from dgcloud.worker import Source, tunnel_label
 
-CLI = Path(__file__).resolve().parents[1] / "allocator/cli.py"
+CLI = Path(__file__).resolve().parents[1] / "dgcloud/cli.py"
 FAMILY = "allocate-demo-cpu"
 VALUES = {
     "SAVE_ID": "70c85efa29ad",
@@ -47,13 +47,13 @@ class ExampleInvocations(unittest.TestCase):
 
         def stub(path, result=None):
             mock = self.enterContext(
-                patch("allocator." + path, autospec=True, return_value=result)
+                patch("dgcloud." + path, autospec=True, return_value=result)
             )
             self.effects[path] = mock
             return mock
 
         self.settings = Settings(project="research-lab", account="user@example.org")
-        self.client = self.enterContext(patch("allocator.cloud.Cloud", autospec=True))
+        self.client = self.enterContext(patch("dgcloud.cloud.Cloud", autospec=True))
         self.cloud = self.client.return_value
         self.cloud.account = self.settings.account
         self.cloud.service_account = self.settings.service_account
@@ -61,6 +61,7 @@ class ExampleInvocations(unittest.TestCase):
         self.cloud.settings = self.settings
         self.cloud.workflow = "test-workflow"
         self.cloud.wait.return_value = {}
+        stub("accounts.run")
         stub("config.resolve", self.settings)
         stub("onboarding.repository", REPO)
         # Keep the actual command renderers, including their JSON output.
@@ -212,6 +213,17 @@ class ExampleInvocations(unittest.TestCase):
     def check_route(self, words):
         """Validate the route, forwarded options and which operations may mutate."""
         command = words[0]
+        if command in ("account", "project"):
+            self.client.assert_not_called()
+            self.effects["config.resolve"].assert_not_called()
+            value = words[2] if len(words) > 2 else None
+            self.effects["accounts.run"].assert_called_once_with(
+                command,
+                words[1],
+                value if command == "account" else None,
+                value if command == "project" else None,
+            )
+            return
         if command == "--version":
             self.client.assert_not_called()
             self.effects["config.resolve"].assert_not_called()
@@ -418,7 +430,7 @@ class ExampleInvocations(unittest.TestCase):
                     self.subTest(words=words),
                     patch.object(sys, "argv", [str(CLI), *words]),
                     patch(
-                        "allocator.worker.select_image", return_value=(None, "", None)
+                        "dgcloud.worker.select_image", return_value=(None, "", None)
                     ) as select,
                     redirect_stdout(io.StringIO()) as out,
                     redirect_stderr(io.StringIO()),
@@ -440,7 +452,7 @@ class ExampleInvocations(unittest.TestCase):
             patch.object(
                 sys, "argv", [str(CLI), "gpu", "--duration", "1h", "--restore"]
             ),
-            patch("allocator.worker.select_image", side_effect=AssertionError),
+            patch("dgcloud.worker.select_image", side_effect=AssertionError),
             redirect_stdout(io.StringIO()) as out,
             self.assertRaisesRegex(SystemExit, "Incompatible save"),
         ):
@@ -465,7 +477,7 @@ class ExampleInvocations(unittest.TestCase):
                 with (
                     self.subTest(kind=kind, preview=preview),
                     patch(
-                        "allocator.git_access.github_project", return_value=url
+                        "dgcloud.git_access.github_project", return_value=url
                     ) as lookup,
                 ):
                     admit = self.effects["leases.admit"]
@@ -839,7 +851,7 @@ class ExampleInvocations(unittest.TestCase):
                 with (
                     self.subTest(command=command, targets=targets),
                     patch.object(
-                        sys, "argv", ["allocate", command, *targets, "--json"]
+                        sys, "argv", ["dgcloud", command, *targets, "--json"]
                     ),
                     redirect_stdout(io.StringIO()) as out,
                     redirect_stderr(io.StringIO()),
@@ -859,13 +871,13 @@ class ExampleInvocations(unittest.TestCase):
         self.check_invocations(map(shlex.split, examples))
 
     def test_first_worker_guide(self):
-        """Dispatch only Allocate commands from the guide’s shell examples."""
+        """Dispatch only dgcloud commands from the guide’s shell examples."""
         guide = (CLI.parents[1] / "docs/first-worker.md").read_text()
         commands = [
             shlex.split(line, comments=True)[1:]
             for block in re.findall(r"(?ms)^```sh[ \t]*\n(.*?)^```[ \t]*$", guide)
             for line in block.splitlines()
-            if line.startswith("allocate ")
+            if line.startswith("dgcloud ")
         ]
         self.assertIn(["doctor"], commands)
         self.assertIn(["release", "cpu"], commands)
@@ -884,7 +896,7 @@ class ExampleInvocations(unittest.TestCase):
             out, err = io.StringIO(), io.StringIO()
             with (
                 self.subTest(command=command),
-                patch.object(sys, "argv", ["allocate", *words]),
+                patch.object(sys, "argv", ["dgcloud", *words]),
                 redirect_stdout(out),
                 redirect_stderr(err),
             ):
@@ -907,4 +919,4 @@ class ExampleInvocations(unittest.TestCase):
                                 row,
                             )
                 if words == ["--version"]:
-                    self.assertEqual(out.getvalue(), f"allocate {__version__}\n")
+                    self.assertEqual(out.getvalue(), f"dgcloud {__version__}\n")

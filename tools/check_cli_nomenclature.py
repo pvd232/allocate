@@ -1,4 +1,4 @@
-"""Validate Allocate argument names, help examples, and documentation."""
+"""Validate dgcloud argument names, help examples, and documentation."""
 
 import argparse
 import ast
@@ -12,9 +12,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from allocator import nomenclature
-from allocator.cli import parse_cli
-from allocator.examples import EXAMPLES
+from dgcloud import nomenclature
+from dgcloud.cli import parse_cli
+from dgcloud.examples import EXAMPLES
 
 ROOT = Path(__file__).resolve().parents[1]
 EXTERNAL_DOC_OPTIONS = frozenset(
@@ -33,7 +33,7 @@ EXTERNAL_DOC_OPTIONS = frozenset(
 )
 OPTION_TOKEN = re.compile(r"(?<![\w-])--[a-z][a-z0-9-]*")
 INLINE = re.compile(r"`([^`\n]+)`")
-FENCED = re.compile(r"^\s*(?:\$\s+)?(allocate(?:\s|$).*)$", re.MULTILINE)
+FENCED = re.compile(r"^\s*(?:\$\s+)?(dgcloud(?:\s|$).*)$", re.MULTILINE)
 BAD_TERMS = re.compile(r"\b(?:instance name|worker name)\b", re.IGNORECASE)
 
 
@@ -80,10 +80,10 @@ def documented_commands(text):
     """Extract inline commands and shell-code lines."""
     for item in INLINE.findall(text):
         item = item.strip()
-        if item.startswith("allocate ") and not re.match(r"allocate\s+\d", item):
+        if item.startswith("dgcloud ") and not re.match(r"dgcloud\s+\d", item):
             yield item
-        if item.startswith("TZ=") and " allocate " in item:
-            yield "allocate " + item.split(" allocate ", 1)[1]  # TZ override
+        if item.startswith("TZ=") and " dgcloud " in item:
+            yield "dgcloud " + item.split(" dgcloud ", 1)[1]  # TZ override
     for item in FENCED.findall(text):
         yield item.strip()
 
@@ -91,7 +91,7 @@ def documented_commands(text):
 def parse_documented(command):
     """Validate documented command syntax using the parser."""
     words = shlex.split(command)
-    if not words or words[0] != "allocate":
+    if not words or words[0] != "dgcloud":
         return
     if len(words) == 2 and words[1] == "--version":
         return
@@ -132,7 +132,7 @@ def audit_preview(guide):
         errors.append(f"docs/first-worker.md: expected {shlex.join(expected)}")
     if f"{repo}/commit/" in guide:
         errors.append("docs/first-worker.md: preview links must follow main")
-    if f"`allocate {project['version']}`" not in guide:
+    if f"`dgcloud {project['version']}`" not in guide:
         errors.append("docs/first-worker.md: expected the current preview version")
     return errors
 
@@ -163,12 +163,12 @@ def audit_text():
             errors.append(f"{file.relative_to(ROOT)}: obsolete {match.group(0)!r}")
         for command in documented_commands(content):
             entries.append(
-                (str(file.relative_to(ROOT)), command.removeprefix("allocate "))
+                (str(file.relative_to(ROOT)), command.removeprefix("dgcloud "))
             )
     # Include package, test, and tooling docstrings.
     for file in sorted(
         path
-        for directory in ("allocator", "tests", "tools")
+        for directory in ("dgcloud", "tests", "tools")
         for path in (ROOT / directory).rglob("*.py")
     ):
         tree = ast.parse(file.read_text(), filename=str(file))
@@ -191,12 +191,12 @@ def audit_text():
                 entries.append(
                     (
                         f"{file.relative_to(ROOT)} docstring",
-                        command.removeprefix("allocate "),
+                        command.removeprefix("dgcloud "),
                     )
                 )
     for source, cmd in entries:
         try:
-            parse_documented("allocate " + cmd)
+            parse_documented("dgcloud " + cmd)
         except (ValueError, IndexError) as exc:
             errors.append(f"{source}: {exc}")
     return errors, len(entries), len(all_options)

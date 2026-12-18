@@ -1,4 +1,4 @@
-# Allocate release contract
+# dgcloud release contract
 
 ## Scope and status
 
@@ -10,14 +10,14 @@ The current candidate covers phases 1 through 6. The [onboarding](onboarding.md)
 
 | ID | Required behavior | Implementation |
 | --- | --- | --- |
-| AL-REQ-01 | One command surface for CPU and GPU, with shared planning, receipts, SSH, images, leases and networking. No dependency on any particular checkout or developer account. | [CLI](../allocator/cli.py), [worker](../allocator/worker.py), [receipt](../allocator/receipt.py) |
-| AL-REQ-02 | Use one resolved project and principal per command. CLI options override repository values, user preferences and the active gcloud context. Defaults fill remaining fields. Reject missing or conflicting identities before provisioning. | [Settings](../allocator/config.py), [Cloud](../allocator/cloud.py) |
-| AL-REQ-03 | Infer checkout and account on first use. Repeating initialization must preserve existing settings. Doctor and plans leave cloud resources unchanged. Administrator setup uses the existing network lifecycle. Existing-only mode refuses a missing gateway. | [Onboarding](../allocator/onboarding.py), [Cloud checks](../allocator/gcp_setup.py), [IAP](../allocator/iap.py), [NAT](../allocator/network.py) |
-| AL-REQ-04 | Pin the selected Git branch to its commit. Preserve local edits on the sender. Use the committed manifests for cache selection and the committed VIPER destination for recovery. | [Git](../allocator/git_access.py), [images](../allocator/project.py), [VIPER](../allocator/viper_setup.py), [recovery](../allocator/preempt.py) |
+| AL-REQ-01 | One command surface for CPU and GPU, with shared planning, receipts, SSH, images, leases and networking. No dependency on any particular checkout or developer account. | [CLI](../dgcloud/cli.py), [worker](../dgcloud/worker.py), [receipt](../dgcloud/receipt.py) |
+| AL-REQ-02 | Use one resolved project and principal per command. CLI options override repository values, user preferences and the active gcloud context. Defaults fill remaining fields. Reject missing or conflicting identities before provisioning. | [Settings](../dgcloud/config.py), [Cloud](../dgcloud/cloud.py) |
+| AL-REQ-03 | Infer checkout and account on first use. Repeating initialization must preserve existing settings. Doctor and plans leave cloud resources unchanged. Administrator setup uses the existing network lifecycle. Existing-only mode refuses a missing gateway. | [Onboarding](../dgcloud/onboarding.py), [Cloud checks](../dgcloud/gcp_setup.py), [IAP](../dgcloud/iap.py), [NAT](../dgcloud/network.py) |
+| AL-REQ-04 | Pin the selected Git branch to its commit. Preserve local edits on the sender. Use the committed manifests for cache selection and the committed VIPER destination for recovery. | [Git](../dgcloud/git_access.py), [images](../dgcloud/project.py), [VIPER](../dgcloud/viper_setup.py), [recovery](../dgcloud/preempt.py) |
 
 ## Behavior to preserve
 
-A short name selects the active GitHub owner first, then a unique accessible GitHub repository, then a local checkout. Explicit paths and URLs bypass discovery. An explicit project or a checkout inferred from the current directory selects the same workflow. A bare launch opts out. Neither launch path depends on a project-specific file. Google identity belongs to gcloud, Git identity belongs to Git, dependency versions belong to the committed Python project and lockfile, and artifact storage belongs to VIPER. Allocate settings only specify the choices the user wants to override.
+A short name selects the active GitHub owner first, then a unique accessible GitHub repository, then a local checkout. Explicit paths and URLs bypass discovery. An explicit project or a checkout inferred from the current directory selects the same workflow. A bare launch opts out. Neither launch path depends on a project-specific file. Google identity belongs to gcloud, Git identity belongs to Git, dependency versions belong to the committed Python project and lockfile, and artifact storage belongs to VIPER. dgcloud settings only specify the choices the user wants to override.
 
 CPU and GPU use the same source transport. Locked environments distinguish an exact cache hit from a compatible image and an incompatible image. An exact hit attempts an offline synchronization. A requested incompatible image must fail clearly. If only the Ubuntu base changed, automatic CPU selection may use a verified image younger than seven days whose full digest matches the earlier base and current inputs. Explicit builds use the current base. Automatic CPU launches build a missing cache from eligible committed manifests. Plans identify billable builds. Base-image launches and restores skip new builds.
 
@@ -27,7 +27,7 @@ A receipt identifies the worker, time limit, placement, image decision, network 
 
 ## Review and release
 
-Run `python3 -B tools/check_worker.py` to compare administrator setup, VM discovery, tunnel reservations and bare CPU image selection with the [Lean model](../lean/Worker.lean). The model checks both worker roles and their bindings, requires a complete sequence of inventory pages and treats access failures as errors. It assumes accurate provider responses and image labels. Run `allocate doctor gcp` on the worker to verify effective inventory and planning access.
+Run `python3 -B tools/check_worker.py` to compare administrator setup, VM discovery, tunnel reservations and bare CPU image selection with the [Lean model](../lean/Worker.lean). The model checks both worker roles and their bindings, requires a complete sequence of inventory pages and treats access failures as errors. It assumes accurate provider responses and image labels. Run `dgcloud doctor gcp` on the worker to verify effective inventory and planning access.
 
 Every active requirement has one review block and a named success and rejection case. Bind all active checks to the same source tree. Retain the baseline, patch digest, exact test commands, results and reviewed Git revision. A failed test, an absent observer or a change in reviewed files invalidates the affected evidence. Record human review separately from machine checks. A change in the contract requires a new review of its affected requirements.
 

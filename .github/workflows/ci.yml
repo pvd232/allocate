@@ -1,4 +1,4 @@
-name: Verify Allocate
+name: Verify dgcloud
 
 on:
   push:
@@ -31,8 +31,8 @@ jobs:
       - name: Check the source
         if: matrix.os == 'ubuntu-latest' && matrix.python == '3.14'
         run: |
-          uvx ruff@0.17.3 check allocator tests tools
-          uvx pyrefly@1.4.0 check --no-progress-bar allocator tools
+          uvx ruff@0.17.3 check dgcloud tests tools
+          uvx pyrefly@1.4.0 check --no-progress-bar dgcloud tools
       - run: python -B -m unittest discover -s tests
       - name: Build the source distribution and install its wheel offline
         run: |

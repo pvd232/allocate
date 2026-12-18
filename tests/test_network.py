@@ -5,8 +5,8 @@ import subprocess
 import unittest
 from unittest.mock import Mock, patch
 
-from allocator import network
-from allocator.cloud import ApiError
+from dgcloud import network
+from dgcloud.cloud import ApiError
 
 PROJECT = "research-lab"
 WORKFLOW = f"projects/{PROJECT}/locations/europe-west1/workflows/allocate-nat-cleanup"
@@ -156,7 +156,7 @@ class NetworkTests(unittest.TestCase):
             cloud = client(SUB, {}, ApiError(status, "workflow unavailable"))
             with (
                 patch.object(network.subprocess, "run", side_effect=AssertionError),
-                self.assertRaisesRegex(RuntimeError, "allocate init --admin"),
+                self.assertRaisesRegex(RuntimeError, "dgcloud init --admin"),
             ):
                 network.ensure(cloud, REGION)
             self.assertEqual(cloud.call.call_count, 3)
@@ -247,7 +247,7 @@ class NatSetup(unittest.TestCase):
 
     def test_foreign_workflow_or_worker_identity_stops_before_mutation(self):
         cloud = client(dict(self.manager, labels={}))
-        with self.assertRaisesRegex(ValueError, "outside Allocate"):
+        with self.assertRaisesRegex(ValueError, "outside dgcloud"):
             network.setup(cloud)
         cloud.account = WORKER
         with self.assertRaisesRegex(ValueError, "Workers cannot"):

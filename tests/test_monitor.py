@@ -6,7 +6,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import Mock, patch
 
-from allocator import lifecycle, pricing
+from dgcloud import lifecycle, pricing
 from tests.test_lifecycle import at
 
 

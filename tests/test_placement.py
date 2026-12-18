@@ -10,9 +10,9 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from allocator import cli, latency, locations, pricing, ssh_config
-from allocator.capacity_advisor import GPU_MACHINE, Request
-from allocator.config import Settings
+from dgcloud import cli, latency, locations, pricing, ssh_config
+from dgcloud.capacity_advisor import GPU_MACHINE, Request
+from dgcloud.config import Settings
 
 EAST = "us-east4"
 WEST = "us-west4"

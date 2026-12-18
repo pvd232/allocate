@@ -16,7 +16,7 @@ PROBE = """
 import argparse, json, sys
 from pathlib import Path
 sys.path[:0] = sys.argv[1:]
-from allocator import cli, worker
+from dgcloud import cli, worker
 
 def topics(parser, path=()):
     yield path, parser.prog
@@ -31,21 +31,21 @@ print(json.dumps([cli.__file__, list(topics(parser))]))
 """
 
 REQUIRED = {
-    "allocator/autosave.py",
-    "allocator/cli.py",
-    "allocator/preempt.py",
-    "allocator/compute-skus.csv",
-    "allocator/nat.yaml",
-    "allocator/scripts/build_image.sh",
-    "allocator/scripts/check_image.sh",
-    "allocator/scripts/claim_image.sh",
-    "allocator/scripts/install_uv.sh",
-    "allocator/scripts/sync_environment.sh",
-    "allocator/scripts/worker.sh",
-    "allocator/tunnel.py",
-    "allocator/scripts/tunnel_tools.py",
-    "allocator/scripts/check_tunnel.sh",
-    "allocator/scripts/desktop-commander.package-lock.json",
+    "dgcloud/autosave.py",
+    "dgcloud/cli.py",
+    "dgcloud/preempt.py",
+    "dgcloud/compute-skus.csv",
+    "dgcloud/nat.yaml",
+    "dgcloud/scripts/build_image.sh",
+    "dgcloud/scripts/check_image.sh",
+    "dgcloud/scripts/claim_image.sh",
+    "dgcloud/scripts/install_uv.sh",
+    "dgcloud/scripts/sync_environment.sh",
+    "dgcloud/scripts/worker.sh",
+    "dgcloud/tunnel.py",
+    "dgcloud/scripts/tunnel_tools.py",
+    "dgcloud/scripts/check_tunnel.sh",
+    "dgcloud/scripts/desktop-commander.package-lock.json",
 }
 
 
@@ -60,7 +60,7 @@ def check_payload(wheel, archive, destination=None):
         names = [
             item.filename
             for item in dist.infolist()
-            if item.filename.startswith("allocator/") and not item.is_dir()
+            if item.filename.startswith("dgcloud/") and not item.is_dir()
         ]
         missing = REQUIRED.difference(names)
         require(not missing, f"Wheel lacks required resources {sorted(missing)}")
@@ -146,12 +146,12 @@ def verify(wheel, root):
         str(wheel),
     )
     (python,) = tools.glob("*/bin/python")
-    cli = binaries / "allocate"
+    cli = binaries / "dgcloud"
     with zipfile.ZipFile(wheel) as dist:
         (metadata,) = (
             name for name in dist.namelist() if name.endswith(".dist-info/METADATA")
         )
-        version = "allocate " + message_from_bytes(dist.read(metadata))["Version"]
+        version = "dgcloud " + message_from_bytes(dist.read(metadata))["Version"]
     require(
         run(cli, "--version").stdout.strip() == version, "Unexpected installed version"
     )
@@ -190,7 +190,7 @@ def verify(wheel, root):
     worker = root / "worker"
     archive = work / "worker.tar"
     check_payload(wheel, archive, worker)
-    script = worker / "allocator/cli.py"
+    script = worker / "dgcloud/cli.py"
     nested = (sys.executable, "-ISB")
     require(
         run(*nested, script, "--version").stdout.strip() == version,
@@ -214,7 +214,7 @@ if __name__ == "__main__":
     if not wheel.is_file() or wheel.suffix != ".whl":
         parser.error("Supply one built wheel (.whl).")
     try:
-        with tempfile.TemporaryDirectory(prefix="allocate-install-") as temp:
+        with tempfile.TemporaryDirectory(prefix="dgcloud-install-") as temp:
             verify(wheel, Path(temp).resolve())
     except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as error:
         sys.exit(f"Install check failed. {error}")

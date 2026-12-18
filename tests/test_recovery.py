@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from allocator import recovery
+from dgcloud import recovery
 
 
 def git(repo, *args):

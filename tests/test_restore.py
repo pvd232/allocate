@@ -9,8 +9,8 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 
-from allocator import ownership, project, recovery, restore, worker
-from allocator.cloud import Cloud
+from dgcloud import ownership, project, recovery, restore, worker
+from dgcloud.cloud import Cloud
 from tests.test_worker import WorkerCase, git
 
 

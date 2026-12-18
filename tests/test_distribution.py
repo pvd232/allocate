@@ -10,7 +10,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from allocator import __version__, cli, worker
+from dgcloud import __version__, cli, worker
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -19,33 +19,33 @@ class Distribution(unittest.TestCase):
     def test_entry_point(self):
         """The public tool and its standalone worker report the package version."""
         project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
-        self.assertEqual(project["name"], "allocate")
-        self.assertEqual(project["scripts"], {"allocate": "allocator.cli:entrypoint"})
+        self.assertEqual(project["name"], "dgcloud")
+        self.assertEqual(project["scripts"], {"dgcloud": "dgcloud.cli:entrypoint"})
         self.assertEqual(project["version"], __version__)
         self.assertEqual(project["license"], "MIT")
         self.assertIn("MIT License", (ROOT / "LICENSE").read_text())
         out = io.StringIO()
         with (
-            patch.object(sys, "argv", ["allocate", "--version"]),
+            patch.object(sys, "argv", ["dgcloud", "--version"]),
             redirect_stdout(out),
             self.assertRaises(SystemExit) as result,
         ):
             cli.entrypoint()
         self.assertEqual(result.exception.code, 0)
-        self.assertEqual(out.getvalue(), f"allocate {__version__}\n")
+        self.assertEqual(out.getvalue(), f"dgcloud {__version__}\n")
 
     def test_reject_missing_resources(self):
         """A missing workflow blocks packaging before any worker can start."""
         with tempfile.TemporaryDirectory() as name:
             root = Path(name).resolve()
             for resource in worker.tools():
-                if resource != "allocator/nat.yaml":
+                if resource != "dgcloud/nat.yaml":
                     path = root / resource
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.touch()
             with (
                 patch.object(worker, "ROOT", root),
-                self.assertRaisesRegex(ValueError, "allocator/nat.yaml"),
+                self.assertRaisesRegex(ValueError, "dgcloud/nat.yaml"),
             ):
                 worker.package(root)
 
@@ -55,7 +55,7 @@ class Distribution(unittest.TestCase):
             output, errors = io.StringIO(), io.StringIO()
             with (
                 self.subTest(flags=flags),
-                patch.object(sys, "argv", ["allocate", "cost", *flags]),
+                patch.object(sys, "argv", ["dgcloud", "cost", *flags]),
                 patch.object(
                     cli, "dispatch", side_effect=RuntimeError("Price unavailable")
                 ),
@@ -78,5 +78,5 @@ class Distribution(unittest.TestCase):
         with patch.dict("os.environ", COLUMNS="54"):
             parser, _ = cli.parse_cli(["cpu"])
             page = parser.format_help()
-        self.assertIn("allocate help image inspect", page)
+        self.assertIn("dgcloud help image inspect", page)
         self.assertLessEqual(max(map(len, page.splitlines())), 54)

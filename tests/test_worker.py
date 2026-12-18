@@ -15,7 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from allocator import (
+from dgcloud import (
     capacity_advisor,
     config,
     leases,
@@ -84,9 +84,9 @@ if [ "$2" = tee ]; then cat > "$HOME/${3##*/}"; fi"""
             path.chmod(0o700)
         archive = worker.package(self.root, source)
         with tarfile.open(archive) as payload:
-            self.assertIn("allocator/nat.yaml", payload.getnames())
-            self.assertIn("allocator/environment.py", payload.getnames())
-            self.assertIn("allocator/config.py", payload.getnames())
+            self.assertIn("dgcloud/nat.yaml", payload.getnames())
+            self.assertIn("dgcloud/environment.py", payload.getnames())
+            self.assertIn("dgcloud/config.py", payload.getnames())
             self.assertEqual("source.bundle" in payload.getnames(), source is not None)
             self.assertFalse(
                 any(
@@ -122,7 +122,7 @@ if [ "$2" = tee ]; then cat > "$HOME/${3##*/}"; fi"""
                 text=True,
                 check=False,
             )
-        self.assertFalse((home / "tools/allocate/source.bundle").exists())
+        self.assertFalse((home / "tools/dgcloud/source.bundle").exists())
         self.assertFalse((home / "tools/allocate/recovery.tar.gz").exists())
         with (
             patch.object(Path, "home", return_value=home),
@@ -133,8 +133,8 @@ if [ "$2" = tee ]; then cat > "$HOME/${3##*/}"; fi"""
         self.assertEqual(nested.account, settings.service_account)
         self.assertEqual(nested.regions, settings.regions)
         self.assertEqual(nested.nat, "existing")
-        executable = home / ".local/bin/allocate"
-        self.assertEqual(executable.resolve(), home / "tools/allocate/allocator/cli.py")
+        executable = home / ".local/bin/dgcloud"
+        self.assertEqual(executable.resolve(), home / "tools/dgcloud/dgcloud/cli.py")
         self.assertTrue(os.access(executable, os.X_OK))
         return home, result
 
@@ -157,7 +157,7 @@ if [ "$2" = tee ]; then cat > "$HOME/${3##*/}"; fi"""
                 preempt, "metadata", side_effect=lambda name: (values[name], None)
             )
         )
-        self.enterContext(patch("allocator.metadata.read", preempt.metadata))
+        self.enterContext(patch("dgcloud.metadata.read", preempt.metadata))
         self.enterContext(patch.object(preempt, "verify_bucket"))
         return client
 
@@ -256,12 +256,12 @@ class GitWorker(WorkerCase):
         self.assertEqual(git(repo, "remote", "get-url", "origin"), url)
         self.assertIn("VIPER bucket · gs://original-bucket", result.stdout)
         self.assertIn("Automatic saves · 30 and 5 minutes", result.stdout)
-        unit = (home / "allocate-autosave.service").read_text()
+        unit = (home / "dgcloud-autosave.service").read_text()
         self.assertIn("User=" + subprocess.check_output(["id", "-un"], text=True), unit)
-        self.assertIn("tools/allocate/allocator/autosave.py", unit)
-        self.assertTrue((home / "tools/allocate/allocator/autosave.py").is_file())
+        self.assertIn("tools/dgcloud/dgcloud/autosave.py", unit)
+        self.assertTrue((home / "tools/dgcloud/dgcloud/autosave.py").is_file())
         self.assertIn(
-            "systemctl enable --now --quiet allocate-autosave.service",
+            "systemctl enable --now --quiet dgcloud-autosave.service",
             (home / "sudo.log").read_text(),
         )
 
@@ -271,7 +271,7 @@ class GitWorker(WorkerCase):
         source = worker.prepare(self.repo, None, self.root)
         home, result = self._install(source)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertFalse((home / "allocate-autosave.service").exists())
+        self.assertFalse((home / "dgcloud-autosave.service").exists())
         self.assertNotIn("Automatic saves", result.stdout)
 
     def test_shell_rejects_revision_mismatch_before_setup(self):
@@ -281,21 +281,21 @@ class GitWorker(WorkerCase):
         home, result = self._install(replace(source, revision="0" * 40))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("differs", result.stderr)
-        self.assertFalse((home / "tools/allocate/launch-revision").exists())
+        self.assertFalse((home / "tools/dgcloud/launch-revision").exists())
 
     def test_bare_worker_has_the_same_nested_context(self):
         home, result = self._install(None)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual((home / "tools/allocate/launch-project").read_text(), "\n")
+        self.assertEqual((home / "tools/dgcloud/launch-project").read_text(), "\n")
         self.assertFalse((home / "projects").exists())
-        self.assertFalse((home / "allocate-autosave.service").exists())
+        self.assertFalse((home / "dgcloud-autosave.service").exists())
         page = subprocess.check_output(
-            [home / ".local/bin/allocate", "help", "restore"],
+            [home / ".local/bin/dgcloud", "help", "restore"],
             cwd=home,
             env=dict(os.environ, HOME=str(home)),
             text=True,
         )
-        self.assertIn("allocate restore --list", page)
+        self.assertIn("dgcloud restore --list", page)
 
     def test_preemption_and_manual_save_target_the_launch_commit(self):
         self.config.write_text('[viper_cloud]\nprovider="gcs"\nbucket="changed-bucket"')
@@ -428,7 +428,7 @@ class GitWorker(WorkerCase):
                     )
                 else:
                     self.assertNotIn("storage.objects.", message)
-                    self.assertIn("allocate doctor viper", message)
+                    self.assertIn("dgcloud doctor viper", message)
 
 
 class Workers(unittest.TestCase):
@@ -509,12 +509,12 @@ class Workers(unittest.TestCase):
                 json=as_json,
             )
             with (
-                patch("allocator.pricing.placement", return_value=report),
+                patch("dgcloud.pricing.placement", return_value=report),
                 patch.object(leases, "admit", side_effect=AssertionError),
                 patch.object(worker, "package", side_effect=AssertionError),
                 redirect_stdout(io.StringIO()) as output,
             ):
-                launch = runpy.run_path(str(worker.ROOT / "allocator/cli.py"))["launch"]
+                launch = runpy.run_path(str(worker.ROOT / "dgcloud/cli.py"))["launch"]
                 if ranked:
                     launch(args, Mock(), None)
                     self.assertIn("us-east4-a", output.getvalue())

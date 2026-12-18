@@ -5,9 +5,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from allocator import leases, network
-from allocator.capacity_advisor import Request
-from tests.test_allocator import CPU, GATEWAY, GPU, Simulated, placement
+from dgcloud import leases, network
+from dgcloud.capacity_advisor import Request
+from tests.test_dgcloud import CPU, GATEWAY, GPU, Simulated, placement
 
 BUILDER = Request("cpu", "STANDARD", 1800, build_source="base")
 

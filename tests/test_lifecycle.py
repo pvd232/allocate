@@ -10,10 +10,10 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 
-from allocator import cli, config, leases, pricing, ssh_config
-from allocator import lifecycle as lc
-from allocator.cloud import ApiError
-from allocator.ownership import owner_id
+from dgcloud import cli, config, leases, pricing, ssh_config
+from dgcloud import lifecycle as lc
+from dgcloud.cloud import ApiError
+from dgcloud.ownership import owner_id
 
 
 def at(seconds):
@@ -151,7 +151,7 @@ class LifecycleTests(unittest.TestCase):
                 patch.object(lc, "inventory", self.inventory),
                 patch.object(cli, "Cloud", return_value=self.cloud),
                 patch.object(config, "resolve"),
-                patch.object(cli.sys, "argv", ["allocate", *command, "--json"]),
+                patch.object(cli.sys, "argv", ["dgcloud", *command, "--json"]),
                 patch.object(cli.os, "umask"),
                 redirect_stdout(StringIO()) as output,
                 self.assertRaises(SystemExit) as raised,
@@ -371,7 +371,7 @@ class LifecycleTests(unittest.TestCase):
         with (
             patch.object(lc, "local_name", return_value=name) as here,
             patch.object(lc, "Cloud", return_value=self.cloud),
-            patch("allocator.preempt.save_here", return_value="preview") as local,
+            patch("dgcloud.preempt.save_here", return_value="preview") as local,
             patch.object(lc, "save_one", return_value="saved") as save,
         ):
             lc.save([], dry_run=True)
@@ -468,7 +468,7 @@ class LifecycleTests(unittest.TestCase):
 
     def test_dependent_gpu_prevents_cpu_release(self):
         parent = self.vm["name"]
-        from allocator.capacity_advisor import Request
+        from dgcloud.capacity_advisor import Request
 
         with patch.object(
             leases.socket, "gethostname", return_value=parent + ".internal"

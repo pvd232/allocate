@@ -1,4 +1,4 @@
-name = "allocateRelease"
+name = "dgcloudRelease"
 version = "0.1.0"
 defaultTargets = ["releaseCheck", "workerCheck"]
 

@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from allocator.git_access import github_project, inspect
+from dgcloud.git_access import github_project, inspect
 
 
 class GitAccessTests(unittest.TestCase):
@@ -28,7 +28,7 @@ class GitAccessTests(unittest.TestCase):
             ".permissions.push": "true",
         }
         self.run = self.enterContext(
-            patch("allocator.git_access.subprocess.run", side_effect=self.respond)
+            patch("dgcloud.git_access.subprocess.run", side_effect=self.respond)
         )
 
     def respond(self, args, **kwargs):
@@ -288,7 +288,7 @@ class GitAccessTests(unittest.TestCase):
                 self.assertIn("repos/Example-Org/model_lib.v2", self.commands()[-1])
 
 
-@patch("allocator.git_access._probe")
+@patch("dgcloud.git_access._probe")
 class GithubProjectTests(unittest.TestCase):
     def test_signed_in_owner_wins_without_scanning_other_repositories(self, probe):
         probe.side_effect = [("MyUser", ""), ("MyUser/Viper", ""), ("ssh", "")]

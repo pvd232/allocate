@@ -11,10 +11,10 @@ from contextlib import chdir, redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from allocator import config, gcp_setup, iap, network, onboarding, viper_setup
-from allocator.cloud import ApiError
+from dgcloud import config, gcp_setup, iap, network, onboarding, viper_setup
+from dgcloud.cloud import ApiError
 
-CLI = Path(__file__).resolve().parents[1] / "allocator/cli.py"
+CLI = Path(__file__).resolve().parents[1] / "dgcloud/cli.py"
 
 
 class Onboarding(unittest.TestCase):
@@ -120,14 +120,14 @@ class Onboarding(unittest.TestCase):
 
     def test_invalid_configuration_is_json(self):
         (self.home / ".git").mkdir()
-        (self.home / "allocate.toml").write_text("[cpu]\nspot=42\n")
+        (self.home / "dgcloud.toml").write_text("[cpu]\nspot=42\n")
         result = self.cli_result("doctor")
         self.assertFalse(result["ok"])
         self.assertIn("spot", result["checks"][0]["detail"])
 
     def test_existing_gateway_skips_workflow(self):
         (self.home / ".git").mkdir()
-        (self.home / "allocate.toml").write_text('[network]\nnat="existing"\n')
+        (self.home / "dgcloud.toml").write_text('[network]\nnat="existing"\n')
         with (
             patch.object(iap, "ready", return_value=True),
             patch.object(network, "egress", return_value={"nat": "campus"}) as route,

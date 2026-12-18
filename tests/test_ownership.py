@@ -7,9 +7,9 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
-from allocator import leases, lifecycle, metadata, network
-from allocator.ownership import owner_id
-from tests.test_allocator import CPU, GATEWAY, GPU, Simulated, placement
+from dgcloud import leases, lifecycle, metadata, network
+from dgcloud.ownership import owner_id
+from tests.test_dgcloud import CPU, GATEWAY, GPU, Simulated, placement
 
 
 class Ownership(unittest.TestCase):

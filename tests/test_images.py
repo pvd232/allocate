@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from allocator import cli, images, project, worker
+from dgcloud import cli, images, project, worker
 
 BASE = {"id": "42"}
 FILES = {

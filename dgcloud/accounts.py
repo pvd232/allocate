@@ -1,0 +1,336 @@
+"""dgcloud's local account selection. Google handles browser login and token storage."""
+
+import fcntl
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import tempfile
+from contextlib import contextmanager
+from pathlib import Path
+
+from . import config
+
+LABEL = r"[a-z0-9][a-z0-9_-]{0,62}"
+
+
+def root():
+    return Path.home() / ".config/dgcloud/accounts"
+
+
+def read():
+    try:
+        return json.loads((root() / "selection.json").read_text())
+    except FileNotFoundError:
+        return {"active": None, "accounts": {}}
+
+
+def selected(state):
+    name = state["active"]
+    if not name:
+        raise config.ContextError(
+            "Choose an account with dgcloud account switch or run dgcloud init."
+        )
+    return state["accounts"][name]
+
+
+def directory(record):
+    key = record["directory"]
+    if not re.fullmatch(r"login-[a-z0-9_]+", key):
+        raise config.ContextError("Invalid dgcloud account directory.")
+    return root() / key
+
+
+def adc(folder, project):
+    config._validate("project", project, config._PROJECT)
+    return folder / f"adc-{project}.json"
+
+
+def environment(folder, email=None, project=None):
+    # Never let inherited SDK overrides redirect a login or an API request.
+    values = {
+        k: None
+        for k in os.environ
+        if k.startswith(("CLOUDSDK_AUTH_", "CLOUDSDK_BILLING_"))
+    }
+    values.update(
+        CLOUDSDK_CONFIG=str(folder),
+        CLOUDSDK_ACTIVE_CONFIG_NAME="default",
+        CLOUDSDK_CORE_ACCOUNT=email,
+        CLOUDSDK_CORE_PROJECT=project,
+        GOOGLE_CLOUD_PROJECT=project,
+        GOOGLE_CLOUD_QUOTA_PROJECT=project,
+        GOOGLE_APPLICATION_CREDENTIALS=str(adc(folder, project)) if project else None,
+    )
+    return values
+
+
+@contextmanager
+def credentials(settings):
+    """Keep this invocation pinned even if another terminal switches accounts."""
+    if not isinstance(settings, config.Settings) or settings.profile is None:
+        yield
+        return
+    changes = environment(settings.profile, settings.account, settings.project)
+    changes["DGCLOUD_ACCOUNT_LABEL"] = settings.label
+    previous = {key: os.environ.get(key) for key in changes}
+    try:
+        for key, value in changes.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        yield
+    finally:
+        for key, value in previous.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
+def sdk(folder, *args, interactive=False):
+    env = {**os.environ, **environment(folder)}
+    try:
+        return subprocess.run(
+            ["gcloud", *args],
+            check=True,
+            text=True,
+            env={k: v for k, v in env.items() if v is not None},
+            stdin=None if interactive else subprocess.DEVNULL,
+            stdout=None if interactive else subprocess.PIPE,
+            stderr=None if interactive else subprocess.PIPE,
+            timeout=None if interactive else 60,
+        ).stdout
+    except FileNotFoundError:
+        raise ValueError(
+            "Install the Google Cloud CLI and retry dgcloud init."
+        ) from None
+
+
+def sign_in(folder):
+    """Offer known emails as browser hints. Never reuse another SDK's tokens."""
+    known = []
+    if (
+        Path(os.environ.get("CLOUDSDK_CONFIG") or Path.home() / ".config/gcloud")
+        / "credentials.db"
+    ).is_file():
+        try:
+            output = subprocess.check_output(
+                ["gcloud", "auth", "list", "--format=value(account)", "--quiet"],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=15,
+            )
+            known = [
+                item
+                for item in output.splitlines()
+                if re.fullmatch(config._RULES["account"], item)
+                and not item.endswith(".gserviceaccount.com")
+            ]
+        except (OSError, subprocess.SubprocessError):
+            pass
+    hint = []
+    if known:
+        for i, email in enumerate(known, 1):
+            print(f"{i}. {email}")
+        answer = input("Account number, or Enter for another Google account: ").strip()
+        if answer:
+            if not answer.isdigit() or not 1 <= int(answer) <= len(known):
+                raise ValueError("Choose a listed account number.")
+            hint.append(known[int(answer) - 1])
+    sdk(folder, "auth", "login", *hint, "--update-adc", "--brief", interactive=True)
+    email = sdk(
+        folder, "auth", "list", "--filter=status:ACTIVE", "--format=value(account)"
+    ).strip()
+    config._validate("signed-in account", email, config._RULES["account"])
+    if hint and email != hint[0]:
+        raise ValueError("Google returned a different account. Retry sign-in.")
+    return email
+
+
+def sdk_prefix():
+    """Preserve the selected login in connection commands run after the CLI exits."""
+    sdk = os.environ.get("CLOUDSDK_CONFIG")
+    if (
+        not sdk
+        or Path(sdk).parent != root()
+        or not os.environ.get("DGCLOUD_ACCOUNT_LABEL")
+    ):
+        return ""
+    return (
+        shlex.join(
+            ["env", "CLOUDSDK_CONFIG=" + sdk, "CLOUDSDK_ACTIVE_CONFIG_NAME=default"]
+        )
+        + " "
+    )
+
+
+def ssh_name(short):
+    """Separate simultaneous workers, including those using legacy cpu/gpu aliases."""
+    if not sdk_prefix():
+        return short
+    label = os.environ["DGCLOUD_ACCOUNT_LABEL"]
+    config._validate("account name", label, LABEL)
+    project = os.environ["CLOUDSDK_CORE_PROJECT"]
+    config._validate("project", project, config._PROJECT)
+    return f"{short}-{label}-{project}"
+
+
+def projects(folder):
+    return sdk(
+        folder, "projects", "list", "--format=value(projectId)", "--quiet"
+    ).splitlines()
+
+
+def choose(folder, project, email):
+    if not project:
+        try:
+            choices = projects(folder)
+        except subprocess.CalledProcessError:
+            choices = []  # Some organizations restrict listing but allow direct access.
+        if len(choices) == 1:
+            project = choices[0]
+        else:
+            for i, value in enumerate(choices, 1):
+                print(f"{i}. {value}")
+            project = input("Project ID or number from the list: ").strip()
+            if project.isdigit() and 1 <= int(project) <= len(choices):
+                project = choices[int(project) - 1]
+    target = adc(folder, project)
+    # Validate quota access in staging. A failed switch leaves the old ADC intact.
+    source = "application_default_credentials.json"
+    with tempfile.TemporaryDirectory(dir=folder) as temp:
+        staged = Path(temp) / source
+        shutil.copyfile(folder / source, staged)
+        staged.chmod(0o600)
+        try:
+            sdk(
+                temp,
+                "auth",
+                "application-default",
+                "set-quota-project",
+                project,
+                "--quiet",
+            )
+        except subprocess.CalledProcessError:
+            raise ValueError(
+                f"Google could not authorize {project}. Check the project ID and account or ask its owner to run dgcloud init."
+            ) from None
+        verify(folder, staged, project, email)
+        staged.replace(target)
+    return project
+
+
+def verify(folder, path, project, email):
+    data = json.loads(path.read_text())
+    # Google can leave account blank. Check the credential material against
+    # the private login before using a project copy, without logging secrets.
+    original = json.loads((folder / "application_default_credentials.json").read_text())
+    if any(
+        not data.get(k) or data.get(k) != original.get(k)
+        for k in ("refresh_token", "client_id")
+    ):
+        raise config.ContextError("The project credentials do not match this sign-in.")
+    if data.get("quota_project_id") != project or (
+        data.get("account") and data["account"] != email
+    ):
+        raise config.ContextError(
+            "Credential mismatch. Run dgcloud account add to sign in again."
+        )
+
+
+def resolve():
+    state = read()
+    if not state["accounts"] and not (root() / "selection.json").exists():
+        return None
+    record = selected(state)
+    folder = directory(record)
+    project = record["project"]
+    path = adc(folder, project)
+    if not path.is_file():
+        raise config.ContextError(
+            "Missing credentials. Run dgcloud account add to sign in again."
+        )
+    verify(folder, path, project, record["email"])
+    return {
+        "profile": folder,
+        "label": state["active"],
+        "project": project,
+        "account": record["email"],
+    }
+
+
+def show(state, name):
+    row = state["accounts"][name]
+    print("*" if name == state["active"] else " ", name, row["email"], row["project"])
+
+
+def run(kind, action, name=None, project=None):
+    if action in ("list", "current"):
+        state = read()
+        if kind == "project":
+            row = selected(state)
+            print(
+                row["project"]
+                if action == "current"
+                else "\n".join(projects(directory(row)))
+            )
+        elif not state["active"] and (action == "current" or not state["accounts"]):
+            print("No dgcloud account selected. Run dgcloud init.")
+        else:
+            for label in sorted(state["accounts"]):
+                if action == "list" or label == state["active"]:
+                    show(state, label)
+        return
+
+    base = root()
+    base.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (base / "lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        state = read()
+        entries = state["accounts"]
+        old = None
+        if action == "add":
+            name = name or input("Account name [personal]: ").strip() or "personal"
+            config._validate("account name", name, LABEL)
+            if name in entries:
+                raise ValueError(
+                    f"Already registered. Run dgcloud account switch {name}."
+                )
+            folder = Path(tempfile.mkdtemp(prefix="login-", dir=base))
+            try:
+                email = sign_in(folder)
+                project = choose(folder, project, email)
+                entries[name] = {
+                    "email": email,
+                    "directory": folder.name,
+                    "project": project,
+                }
+            except BaseException:
+                shutil.rmtree(folder)
+                raise
+            state["active"] = name
+        elif kind == "project":
+            row = selected(state)
+            row["project"] = choose(directory(row), project, row["email"])
+        elif name not in entries:
+            raise ValueError("Unknown account. Run dgcloud account list.")
+        elif action == "remove":
+            old = directory(entries.pop(name))
+            if name == state["active"]:
+                state["active"] = None
+        else:
+            row = entries[name]
+            choose(directory(row), row["project"], row["email"])
+            state["active"] = name
+        with tempfile.NamedTemporaryFile(mode="w", dir=base, delete=False) as stream:
+            json.dump(state, stream)
+        Path(stream.name).replace(base / "selection.json")
+        if old:
+            shutil.rmtree(old)
+            print(f"Removed {name} from dgcloud on this computer.")
+        else:
+            show(state, state["active"])

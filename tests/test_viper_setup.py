@@ -10,8 +10,8 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
 
-from allocator import environment, metadata, project, viper_setup
-from allocator.cloud import ApiError
+from dgcloud import environment, metadata, project, viper_setup
+from dgcloud.cloud import ApiError
 
 CONFIG = """# keep this comment
 [storage]
@@ -295,7 +295,7 @@ class SetupTests(unittest.TestCase):
         ) as git:
             rows = self.check_rows(viper_setup.inspect(self.repo, self.cloud))
             self.assertIn("matches HEAD", rows["VIPER recovery"]["detail"])
-            self.assertIn("allocate save --plan", rows["VIPER recovery"]["fix"])
+            self.assertIn("dgcloud save --plan", rows["VIPER recovery"]["fix"])
             self.assertEqual(git.call_args.kwargs["env"]["GIT_ALLOW_PROTOCOL"], "")
             self.assertIn("--no-replace-objects", git.call_args.args[0])
             self.path.write_text(CONFIG.replace("nested/artifacts", "updated"))
@@ -310,7 +310,7 @@ class SetupTests(unittest.TestCase):
                 rows = self.check_rows(
                     viper_setup.initialize(self.repo, self.cloud, apply=value)
                 )
-                self.assertIn("allocate init --viper", rows["VIPER bucket"]["fix"])
+                self.assertIn("dgcloud init --viper", rows["VIPER bucket"]["fix"])
                 self.assertFalse(self.path.exists())
         self.assertTrue(all(method == "GET" for method, _ in self.cloud.calls))
 
@@ -318,7 +318,7 @@ class SetupTests(unittest.TestCase):
         self.path.write_text(CONFIG)
         rows = self.check_rows(viper_setup.inspect(self.repo, self.cloud))
         self.assertIn("Missing", rows["VIPER bucket"]["detail"])
-        self.assertIn("allocate init --viper", rows["VIPER bucket"]["fix"])
+        self.assertIn("dgcloud init --viper", rows["VIPER bucket"]["fix"])
         self.assertEqual(self.path.read_text(), CONFIG)
         self.assertTrue(all(method == "GET" for method, _ in self.cloud.calls))
 
@@ -368,7 +368,7 @@ class SetupTests(unittest.TestCase):
             rows = self.check_rows(viper_setup.inspect(self.repo, self.cloud))
         self.assertEqual(rows["VIPER worker"]["status"], "warning")
         self.assertNotIn("roles/", rows["VIPER worker"]["detail"])
-        self.assertIn("allocate doctor viper", rows["VIPER worker"]["fix"])
+        self.assertIn("dgcloud doctor viper", rows["VIPER worker"]["fix"])
 
     def test_opt_in_requires_a_repository(self):
         (self.repo / ".git").rmdir()

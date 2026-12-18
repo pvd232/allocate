@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from allocator import environment, progress
+from dgcloud import environment, progress
 
 
 class EnvironmentTests(unittest.TestCase):
@@ -28,7 +28,7 @@ class EnvironmentTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             repo = root / "repo"
-            script = root / "allocator/environment.py"
+            script = root / "dgcloud/environment.py"
             script.parent.mkdir()
             script.write_bytes(Path(environment.__file__).read_bytes())
 

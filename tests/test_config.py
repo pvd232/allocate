@@ -9,7 +9,7 @@ from dataclasses import FrozenInstanceError
 from pathlib import Path
 from unittest.mock import patch
 
-from allocator import cloud, config
+from dgcloud import cloud, config
 
 
 class ConfigTests(unittest.TestCase):
@@ -18,11 +18,11 @@ class ConfigTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.enterContext(patch.object(Path, "home", return_value=self.root))
-        self.user = self.root / ".config/allocate/config.toml"
+        self.user = self.root / ".config/dgcloud/config.toml"
         self.user.parent.mkdir(parents=True)
         self.repo = self.root / "repo"
         self.repo.mkdir()
-        self.local = self.repo / "allocate.toml"
+        self.local = self.repo / "dgcloud.toml"
         self.command = self.enterContext(patch("subprocess.check_output"))
         self.command.return_value = json.dumps(
             {"core": {"project": "active-project", "account": "active@example.org"}}

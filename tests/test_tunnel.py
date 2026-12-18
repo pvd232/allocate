@@ -10,8 +10,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from allocator import config, leases, project, tunnel, worker
-from allocator.scripts import tunnel_tools
+from dgcloud import config, leases, project, tunnel, worker
+from dgcloud.scripts import tunnel_tools
 from tests.test_images import FILES, client, seed
 
 REFERENCE = "projects/secret-project/secrets/research/versions/latest"
@@ -24,7 +24,7 @@ class Tunnel(unittest.TestCase):
         self.enterContext(patch.object(tunnel, "RUN", self.home))
 
     def test_user_defaults_and_explicit_launch(self):
-        user = self.home / ".config/allocate/config.toml"
+        user = self.home / ".config/dgcloud/config.toml"
         user.parent.mkdir(parents=True)
         user.write_text(
             '[gcp]\nproject="worker-project"\n[tunnel]\nproject="secret-project"\nsecret="research"\n'
@@ -37,7 +37,7 @@ class Tunnel(unittest.TestCase):
         )
         self.assertNotIn("secret-project", config.render_for_worker(settings))
         self.assertNotIn("tunnel", config.render_for_worker(settings))
-        (self.home / "allocate.toml").write_text('[tunnel]\nsecret="repo"')
+        (self.home / "dgcloud.toml").write_text('[tunnel]\nsecret="repo"')
         with self.assertRaisesRegex(ValueError, "config.toml"):
             config.resolve(repository=self.home, discover=False)
 
@@ -239,7 +239,7 @@ class Tunnel(unittest.TestCase):
         for cached in (True, False):
             with (
                 self.subTest(cached=cached),
-                patch.object(tunnel, "ROOT", Path("/home/dev/tools/allocate")),
+                patch.object(tunnel, "ROOT", Path("/home/dev/tools/dgcloud")),
                 patch.object(tunnel.pwd, "getpwuid", return_value=Mock(pw_name="dev")),
                 patch.object(tunnel_tools, "claim") as claim,
                 patch.object(tunnel_tools, "install") as install,
@@ -278,7 +278,7 @@ class Tunnel(unittest.TestCase):
                     tunnel=ref,
                 )
                 cmd = install.call_args.args[0][-1]
-                self.assertEqual("allocator/tunnel.py setup" in cmd, bool(ref))
+                self.assertEqual("dgcloud/tunnel.py setup" in cmd, bool(ref))
                 self.assertEqual(REFERENCE in cmd, bool(ref))
         with (
             patch.object(

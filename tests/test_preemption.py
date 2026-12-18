@@ -7,7 +7,7 @@ import subprocess
 from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import patch
 
-from allocator import preempt, recovery
+from dgcloud import preempt, recovery
 from tests.test_worker import WorkerCase, git
 
 

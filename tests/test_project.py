@@ -7,9 +7,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from allocator import project as p
-from allocator.cloud import ApiError
-from allocator.leases import insert_body, verify
+from dgcloud import project as p
+from dgcloud.cloud import ApiError
+from dgcloud.leases import insert_body, verify
 
 CLOUD_PROJECT = "lab-project"
 SERVICE_ACCOUNT = "worker@example.org"

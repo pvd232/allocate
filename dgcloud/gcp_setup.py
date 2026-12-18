@@ -132,6 +132,32 @@ def worker_is_owner(cloud):
     )
 
 
+def check_tunnel_secret(cloud, resource):
+    """Read version metadata only. Never request the secret payload or grant access."""
+    project, name, version = resource.split("/")[1::2]
+    try:
+        data = cloud.call(
+            f"https://secretmanager.googleapis.com/v1/{resource}?fields=state"
+        )
+    except ApiError as exc:
+        if exc.status == 404:
+            raise ValueError(
+                f"Google Secret Manager could not find {name} version {version} in {project}. "
+                "Pass --tunnel SECRET_NAME. The OpenAI tunnel ID belongs inside the secret."
+            ) from None
+        if exc.status == 403:
+            raise ValueError(
+                f"Cannot verify Google Secret Manager metadata for {name} in {project}. "
+                "Check the selected account and secretmanager.versions.get permission."
+            ) from None
+        raise
+    if data.get("state") != "ENABLED":
+        raise ValueError(
+            f"Google Secret Manager version {version} of {name} in {project} is "
+            f"{data.get('state', 'unverified')}. Choose an enabled version."
+        )
+
+
 def ensure_tunnel_access(cloud, resource):
     """Confirm the selected worker's secret binding before provisioning compute."""
     match = re.fullmatch(

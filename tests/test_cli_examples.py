@@ -61,6 +61,8 @@ class ExampleInvocations(unittest.TestCase):
         self.cloud.settings = self.settings
         self.cloud.workflow = "test-workflow"
         self.cloud.wait.return_value = {}
+        stub("gcp_setup.check_tunnel_secret")
+        self.enterContext(patch.object(Settings, "save_tunnel"))
         stub("gcp_setup.worker_is_owner", False)
         stub("gcp_setup.set_worker_owner")
         stub("accounts.run")
@@ -247,6 +249,16 @@ class ExampleInvocations(unittest.TestCase):
             repository=None if "--bare" in words else REPO,
             discover=words[:2] != ["doctor", "git"],
         )
+        if command == "tunnel":
+            if words == ["tunnel", "cpu-tunnel"]:
+                self.client.assert_called_once_with(self.settings)
+                self.effects["gcp_setup.check_tunnel_secret"].assert_called_once_with(
+                    self.cloud,
+                    "projects/research-lab/secrets/cpu-tunnel/versions/latest",
+                )
+            else:
+                self.client.assert_not_called()
+            return
         if command in ("init", "doctor"):
             self.client.assert_not_called()
             onboarding = self.effects["onboarding.run"]
@@ -816,6 +828,25 @@ class ExampleInvocations(unittest.TestCase):
         self.effects["lifecycle.connection"].assert_not_called()
         self.effects["leases.admit"].assert_not_called()
 
+    def test_missing_secret_blocks_planning_and_launch(self):
+        check = self.effects["gcp_setup.check_tunnel_secret"]
+        check.side_effect = ValueError("missing")
+        for kind in ("cpu", "gpu"):
+            for args in ([], ["--bare"]):
+                with self.subTest(kind=kind, args=args), self.assertRaises(SystemExit):
+                    self.launch_json(
+                        kind,
+                        *args,
+                        *(["--duration", "4h"] if args else []),
+                        "--tunnel",
+                        "missing",
+                        "--plan",
+                    )
+        self.assertEqual(check.call_count, 4)
+        self.cloud.call.assert_not_called()
+        self.effects["leases.admit"].assert_not_called()
+        self.effects["worker.install"].assert_not_called()
+
     def test_tunnel_plan_and_activation(self):
         """The secret reference reaches installation after a private preview."""
         self.effects["config.resolve"].return_value = replace(
@@ -827,6 +858,9 @@ class ExampleInvocations(unittest.TestCase):
         preview = self.launch_json("cpu", ".", "--tunnel", "--plan")
         self.assertEqual(preview["tunnel"], "planned")
         self.assertNotIn("cpu-secret", json.dumps(preview))
+        self.effects["gcp_setup.check_tunnel_secret"].assert_called_once_with(
+            self.cloud, "projects/secret-project/secrets/cpu-secret/versions/2"
+        )
         self.cloud.call.assert_not_called()
         self.effects["worker.install"].assert_not_called()
         for args, secret in [

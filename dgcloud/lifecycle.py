@@ -405,8 +405,10 @@ def connect(cloud, vm, *, announce=True, ready=False):
 
 def attach_tunnel(cloud, target, resource, *, plan=False, as_json=False, verbose=False):
     """Attach only to an existing worker belonging to the active account and project."""
-    from . import worker
+    from . import gcp_setup, worker
 
+    if plan or cloud.account != cloud.service_account:
+        gcp_setup.check_tunnel_secret(cloud, resource)
     name = local_name()
     host = None
     if name:
@@ -424,8 +426,6 @@ def attach_tunnel(cloud, target, resource, *, plan=False, as_json=False, verbose
         if not ident.isascii() or not ident.isdecimal():
             raise ValueError("Invalid worker instance ID.")
         if not plan:
-            from . import gcp_setup
-
             gcp_setup.ensure_tunnel_access(cloud, resource)
     else:
         vm, host = _remote_tunnel(cloud, target, resource, plan=plan)
@@ -434,7 +434,7 @@ def attach_tunnel(cloud, target, resource, *, plan=False, as_json=False, verbose
         print(
             json.dumps({"name": name, "tunnel": "planned"})
             if as_json
-            else f"Would attach a tunnel to {name} in {cloud.project} as {cloud.account}"
+            else f"Would attach a tunnel to {name} in {cloud.project} as {cloud.account} · Google Secret Manager version enabled"
         )
         return
     progress.stage("Connecting the existing worker to OpenAI")

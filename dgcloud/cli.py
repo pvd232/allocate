@@ -25,6 +25,7 @@ from dgcloud import (
     accounts,
     buckets,
     config,
+    gcp_setup,
     git_access,
     iap,
     images,
@@ -111,7 +112,9 @@ def show_plan(report, *, github=None):
     if selection := report.get("image_selection"):
         receipt.show_selection(selection)
     if report.get("tunnel"):
-        print("Tunnel  Desktop Commander via OpenAI Secure MCP Tunnel")
+        print(
+            "Tunnel  Google Secret Manager version enabled · OpenAI Secure MCP Tunnel"
+        )
     if report.get("flex_wait_seconds"):
         print(f"Queue limit  {lifecycle.clock(report['flex_wait_seconds'])}")
     if report.get("dirty"):
@@ -257,6 +260,23 @@ def _parse_command(argv):
             name, help=help, description=description or help, allow_abbrev=False
         )
 
+    tunnel = command(
+        "tunnel",
+        help="Show or set the Google Secret Manager default for this account and project",
+    )
+    group = tunnel.add_mutually_exclusive_group()
+    group.add_argument(
+        "secret_name",
+        metavar="SECRET_NAME",
+        nargs="?",
+        help="Google Secret Manager secret name. Store the OpenAI tunnel ID on line 1 and the API key on line 2 inside the secret.",
+    )
+    group.add_argument(
+        "--clear",
+        action="store_true",
+        help="Remove this local default and keep the cloud secret",
+    )
+
     for kind, description in (
         ("account", "Manage Google sign-ins"),
         ("project", "Choose a cloud project"),
@@ -397,7 +417,7 @@ def _parse_command(argv):
             "--tunnel",
             nargs="?",
             const=True,
-            help="Attach to a running VM. Specify a project or --bare to launch with a tunnel.",
+            help="Use a Google Secret Manager secret name. The OpenAI tunnel ID and API key go inside the secret. Omit the name to use the default set by dgcloud tunnel. Attach to a running VM, or supply a project or --bare to launch. --plan checks secret version metadata.",
         )
         source = p.add_mutually_exclusive_group()
         source.add_argument(
@@ -653,7 +673,7 @@ def _parse_command(argv):
             )
         p.add_argument("target", help=nomenclature.TARGET_HELP)
     sections = [
-        ("Setup", ("init", "account", "project", "doctor")),
+        ("Setup", ("init", "account", "project", "tunnel", "doctor")),
         ("Launch", ("cpu", "gpu", "spot")),
         ("Monitor", ("status", "time", "cost")),
         ("Manage", ("ssh", "save", "restore", "stop", "start", "update", "release")),
@@ -909,6 +929,22 @@ def dispatch(cli, args):
 
 
 def _run_configured(cli, args, settings, repo, launching):
+    if args.kind == "tunnel":
+        if args.clear:
+            settings.save_tunnel(None)
+        elif args.secret_name:
+            resource = settings.tunnel_resource(args.secret_name)
+            gcp_setup.check_tunnel_secret(Cloud(settings), resource)
+            settings.save_tunnel(args.secret_name)
+        default = settings.tunnel_default()
+        print(
+            f"{settings.label or settings.account} · {settings.project} · Google Secret Manager"
+        )
+        if default:
+            print(default)
+        else:
+            print("No default. Run dgcloud tunnel SECRET_NAME.")
+        return
     if args.kind == "access":
         return onboarding.change_access(args, settings)
     if args.kind in ("init", "doctor"):
@@ -998,6 +1034,8 @@ def launch(args, cloud, directory):
     """Share one pipeline from source selection through SSH for every worker."""
     if cloud.account == cloud.service_account and not args.plan:
         iap.verify(cloud)
+    if args.tunnel and (args.plan or cloud.account != cloud.service_account):
+        gcp_setup.check_tunnel_secret(cloud, args.tunnel)
     req = Request(
         args.kind,
         args.model,

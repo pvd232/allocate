@@ -142,7 +142,7 @@ Before you save a dgcloud account, `dgcloud account list` reads named gcloud con
 
 Run `dgcloud init` once per unprepared project. Switching changes which workers you see. Switch back to manage earlier leases. Check `dgcloud status` before removing an account. Removal leaves Google authorization in place. A failed switch preserves the previous selection.
 
-The CLI keeps sign-ins under `~/.config/dgcloud/accounts` and leaves the shared Google Cloud configuration and application credentials alone. A saved account takes precedence over shared user identity settings. Conflicting checkout identities and project flags stop the command. A checkout that uses a tunnel should have its tunnel project explicitly set in the user file. Workers retain their attached service identity.
+The CLI keeps sign-ins under `~/.config/dgcloud/accounts` and leaves the shared Google Cloud configuration and application credentials alone. A saved account takes precedence over shared user identity settings. Conflicting checkout identities and project flags stop the command. Use `dgcloud tunnel SECRET_NAME` to save a tunnel default for the selected account and project. Workers retain their attached service identity.
 
 For automation, `dgcloud init --non-interactive --json` checks available settings. Include `--admin` to provision infrastructure without prompts. Use `dgcloud doctor gcp --json` for detailed provider diagnostics.
 
@@ -194,7 +194,8 @@ Use `--tunnel` to give a private [OpenAI Secure MCP Tunnel](https://developers.o
 
 1. Register the tunnel in OpenAI and create a restricted runtime key with Tunnels Read and Use.
 2. Enable Secret Manager in the project that holds the secret. Store the tunnel ID on line one and the runtime key on line two of a single secret version.
-3. Attach with `dgcloud cpu --tunnel SECRET` or `dgcloud gpu --tunnel SECRET`. From a worker this attaches to that VM using its existing secret access, without SSH or Compute inventory. From a laptop this selects one running worker of that kind. It never creates or starts a VM, even inside a checkout. On the laptop, dgcloud uses the selected account and project, checks for a direct Secret Accessor grant on that secret, and adds it if missing. It waits for Google to confirm the binding before starting the installer. The grant persists after release and every VM sharing that worker service account can read the secret. Preview with `--plan` to skip all changes.
+3. Pass the **Google Secret Manager secret name** to `--tunnel`. Keep the OpenAI tunnel ID and API key inside the secret.
+4. Attach with `dgcloud cpu --tunnel SECRET` or `dgcloud gpu --tunnel SECRET`. From a worker this attaches to that VM using its existing secret access, without SSH or Compute inventory. From a laptop this selects one running worker of that kind. It never creates or starts a VM, even inside a checkout. On the laptop, dgcloud uses the selected account and project, checks for a direct Secret Accessor grant on that secret, and adds it if missing. It waits for Google to confirm the binding before starting the installer. The grant persists after release and every VM sharing that worker service account can read the secret. Preview with `--plan` to skip all changes.
 
 ```sh
 dgcloud cpu --tunnel cpu-tunnel --plan
@@ -204,7 +205,18 @@ dgcloud gpu --tunnel gpu-tunnel
 
 For a new VM, explicitly supply a repository, `--restore`, or `--bare` alongside `--tunnel`.
 
-Set optional defaults in `~/.config/dgcloud/config.toml`. The project defaults to the VM project. `dgcloud cpu --tunnel` uses the configured secret. `--tunnel SECRET` uses the latest version in the selected VM project. A bare `--tunnel` uses the configured defaults. A configured secret in another project requires existing access. dgcloud never changes permissions in that other project.
+Save a default for each account and project. The CLI checks that the latest version is enabled before saving the name locally. Switching profiles, Google identities or projects selects the matching default. A launch uses the tunnel only when you include `--tunnel`.
+
+```sh
+dgcloud tunnel cpu-tunnel --account work
+dgcloud tunnel --account work
+dgcloud cpu my-repo --tunnel --account work --plan
+dgcloud tunnel --clear --account work
+```
+
+`--plan` checks version metadata with `secretmanager.versions.get`. It leaves IAM unchanged and cannot verify the credentials inside the secret. `--tunnel SECRET_NAME` overrides the default for one command and uses the latest version in the selected VM project.
+
+`dgcloud tunnel --clear` removes only the local selection. Existing defaults in `~/.config/dgcloud/config.toml` remain available as a fallback where applicable. A configured secret in another project requires existing access. dgcloud never changes permissions in that other project.
 
 ```toml
 [tunnel]

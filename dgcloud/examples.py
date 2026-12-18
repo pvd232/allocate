@@ -56,7 +56,10 @@ EXAMPLES = {
             "Preview a specific save from dgcloud restore --list",
         ),
         ("cpu --plan", "Preview placement and the CPU image choice"),
-        ("cpu . --tunnel cpu-tunnel --plan", "Preview a Desktop Commander launch"),
+        (
+            "cpu . --tunnel cpu-tunnel --plan",
+            "Check a Secret Manager name before launch",
+        ),
         ("cpu --spot --duration 8h", "Launch for up to eight hours"),
         ("cpu --json", "Launch and print the worker receipt as JSON"),
         (
@@ -207,6 +210,11 @@ EXAMPLES = {
             f"release {nomenclature.VM_NAME} --no-save",
             "Delete the VM and discard pending workspace changes",
         ),
+    ],
+    "tunnel": [
+        ("tunnel", "Show this profile’s default secret name"),
+        ("tunnel cpu-tunnel", "Verify and save a Secret Manager name"),
+        ("tunnel --clear", "Clear only the local default"),
     ],
     "bucket": [("bucket", "List your buckets in this project")],
     "bucket list": [

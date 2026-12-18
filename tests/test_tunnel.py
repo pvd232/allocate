@@ -8,10 +8,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from dgcloud import config, leases, project, tunnel, worker
+from dgcloud import config, gcp_setup, leases, project, tunnel, worker
 from dgcloud.scripts import tunnel_tools
 from tests.test_images import FILES, client, seed
 
@@ -23,6 +24,45 @@ class Tunnel(unittest.TestCase):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(Path, "home", return_value=self.home))
         self.enterContext(patch.object(tunnel, "RUN", self.home))
+
+    def test_scoped_default(self):
+        settings = config.Settings(
+            project="secret-project", account="lab@example.org", label="lab"
+        )
+        settings.save_tunnel("research")
+        self.assertEqual(settings.tunnel_resource(True), REFERENCE)
+        self.assertIsNone(settings.tunnel_resource(None))
+        self.assertIn("/second/", settings.tunnel_resource("second"))
+        for change in (
+            {"project": "other-project"},
+            {"account": "other@example.org"},
+            {"label": "other"},
+        ):
+            self.assertIsNone(
+                replace(settings, service_account="", **change).tunnel_default()
+            )
+        settings.save_tunnel(None)
+        self.assertIsNone(settings.tunnel_default())
+        for value in ("sk-example", "tunnel_" + "a" * 32):
+            with self.assertRaisesRegex(ValueError, "Google Secret Manager") as err:
+                settings.save_tunnel(value)
+            self.assertNotIn(value, str(err.exception))
+
+    def test_version_metadata_only(self):
+        cloud = Mock()
+        cloud.call.return_value = {"state": "ENABLED"}
+        gcp_setup.check_tunnel_secret(cloud, REFERENCE)
+        cloud.call.assert_called_once_with(
+            f"https://secretmanager.googleapis.com/v1/{REFERENCE}?fields=state"
+        )
+        for state in ("DISABLED", "DESTROYED", None):
+            cloud.call.return_value = {"state": state}
+            with self.assertRaises(ValueError):
+                gcp_setup.check_tunnel_secret(cloud, REFERENCE)
+        for status in (403, 404, 500):
+            cloud.call.side_effect = gcp_setup.ApiError(status, "failure")
+            with self.assertRaises(ValueError if status != 500 else gcp_setup.ApiError):
+                gcp_setup.check_tunnel_secret(cloud, REFERENCE)
 
     def test_user_defaults_and_explicit_launch(self):
         user = self.home / ".config/dgcloud/config.toml"

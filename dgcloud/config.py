@@ -5,10 +5,12 @@ Use [gcp], [network], [github], [environment], [cpu] and [gpu] tables in
 Settings merge field by field. Set [ssh] and [tunnel] in the user file. A worker keeps its own Google identity.
 """
 
+import hashlib
 import json
 import os
 import re
 import subprocess
+import tempfile
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -67,22 +69,61 @@ class Settings:
                 f"allocate-worker@{self.project}.iam.gserviceaccount.com",
             )
 
+    def _tunnel_path(self):
+        """Scope local defaults to the profile, principal and active project."""
+        if not self.account or not self.project:
+            raise ValueError("Select a Google account and project first.")
+        key = json.dumps([self.label, self.account.lower(), self.project]).encode()
+        return Path.home() / ".config/dgcloud/tunnels" / hashlib.sha256(key).hexdigest()
+
+    def save_tunnel(self, name):
+        path = self._tunnel_path()
+        if name is None:
+            path.unlink(missing_ok=True)
+            return
+        self.tunnel_resource(name)
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            mode="w", dir=path.parent, delete=False
+        ) as out:
+            out.write(name)
+        Path(out.name).replace(path)
+
+    def tunnel_default(self):
+        if self.account and self.project:
+            try:
+                return self.tunnel_resource(self._tunnel_path().read_text().strip())
+            except FileNotFoundError:
+                pass
+        if self.tunnel_secret:
+            project = self.tunnel_project or self.project
+            _validate("tunnel.project", project, _RULES["project"])
+            return f"projects/{project}/secrets/{self.tunnel_secret}/versions/{self.tunnel_version}"
+        return None
+
     def tunnel_resource(self, secret):
         """Resolve a launch request to a Secret Manager version name."""
         if secret is None:
             return None
-        name = self.tunnel_secret if secret is True else secret
-        if name is None:
+        if secret is True:
+            resource = self.tunnel_default()
+            if resource:
+                return resource
             raise ValueError(
-                "Supply --tunnel SECRET or set tunnel.secret in ~/.config/dgcloud/config.toml"
+                f"No tunnel default for {self.label or self.account} in {self.project}. "
+                "Run dgcloud tunnel SECRET_NAME or pass --tunnel SECRET_NAME. "
+                "Use the Google Secret Manager name. The OpenAI tunnel ID belongs inside the secret."
             )
-        _validate("tunnel.secret", name, _RULES["tunnel_secret"])
-        project = (
-            (self.tunnel_project or self.project) if secret is True else self.project
-        )
-        _validate("tunnel.project", project, _RULES["project"])
-        version = self.tunnel_version if secret is True else "latest"
-        return f"projects/{project}/secrets/{name}/versions/{version}"
+        if isinstance(secret, str) and (
+            secret.startswith("sk-") or re.fullmatch(r"tunnel_[0-9a-fA-F]{32}", secret)
+        ):
+            raise ValueError(
+                "--tunnel expects a Google Secret Manager name. Store the OpenAI tunnel ID "
+                "and API key inside the secret. Run dgcloud tunnel to see the default."
+            )
+        _validate("tunnel.secret", secret, _RULES["tunnel_secret"])
+        _validate("tunnel.project", self.project, _RULES["project"])
+        return f"projects/{self.project}/secrets/{secret}/versions/latest"
 
 
 class ContextError(ValueError):

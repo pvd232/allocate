@@ -24,11 +24,12 @@ OPTION_METAVARS = {
     "--project": "PROJECT",
     "--region": "REGION",
     "--restore": SAVE_ID,
-    "--tunnel": "SECRET",
+    "--tunnel": "SECRET_NAME",
 }
 
 # The same positional identifier must appear under every supported command.
 POSITIONAL_METAVARS = {
+    "secret_name": "SECRET_NAME",
     "bucket": "BUCKET_NAME",
     "label": "NAME",
     "project_id": PROJECT_ID,

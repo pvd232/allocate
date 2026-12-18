@@ -247,6 +247,23 @@ class Accounts(unittest.TestCase):
             self.invoke("status --account home --account lab")
         self.assertEqual(accounts.selection().read_bytes(), before)
 
+    def test_tunnel_default_override(self):
+        self.invoke("account add lab")
+        self.invoke("account add home")
+        with patch("dgcloud.cli.Cloud") as cloud:
+            cloud.return_value.call.return_value = {"state": "ENABLED"}
+            self.invoke("tunnel research --account lab")
+            cloud.return_value.call.return_value = {"state": "DISABLED"}
+            with self.assertRaisesRegex(ValueError, "DISABLED"):
+                self.invoke("tunnel broken --account lab")
+        self.assertIn(
+            "/research/", config.resolve(account_label="lab").tunnel_default()
+        )
+        self.assertEqual(config.resolve().label, "home")
+        self.assertIsNone(config.resolve().tunnel_default())
+        self.invoke("tunnel --clear --account lab")
+        self.assertIsNone(config.resolve(account_label="lab").tunnel_default())
+
     def test_override_for_tunnel_attachment(self):
         self.invoke("account add lab")
         self.invoke("account add home")

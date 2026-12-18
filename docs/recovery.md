@@ -16,6 +16,12 @@ The CLI uses your account and project’s default bucket or a verified project d
 
 Replace the example ID with one from your list. The default is the latest save for the original launch commit. A different commit in the list means you should first open a clean checkout of that revision on its original branch. For a project without a portable origin, keep its directory name. Local restore checks for conflicting files and leaves dependency installation to you. On a new worker, dgcloud uses the recovered manifests for image selection and locked installation. The launch commit still selects the recovery bucket.
 
+## GitHub sync
+
+Manual saves, scheduled saves, Spot recovery and normal release use the same GitHub procedure. dgcloud prepares a commit from the exact recovery tree and verifies the cloud archive before advancing the local branch. It pushes only the active branch and verifies the remote commit ID. Branch divergence requires reconciliation. A failed push leaves the local commit and recovery archive available.
+
+Use the original launch revision to recover staged and unstaged work separately. A clone of the pushed commit can restore that save too. dgcloud checks the archived tree against the commit before accepting it.
+
 ## Scheduled saves
 
 CPU and GPU project workers check the active branch on service start, every five minutes from boot and one minute before lease expiry. A Spot notice triggers an independent emergency check. Scheduled saves use the bundled runtime even if you reinstall the CLI with uv. The worker checks the previous object and its checksum before skipping unchanged work. A missing object or a save approaching expiration triggers a fresh upload.

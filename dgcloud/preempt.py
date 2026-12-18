@@ -18,7 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from dgcloud import progress, recovery, restore
+from dgcloud import git_sync, progress, recovery, restore
 from dgcloud.cloud import Cloud
 from dgcloud.environment import valid_bucket_name, viper_bucket
 from dgcloud.metadata import read as metadata
@@ -83,9 +83,9 @@ def fingerprint(captured, sources):
     return digest(json.dumps(state).encode())
 
 
-def previous_save(cloud, bucket, scope, vm, signature):
+def previous_save(cloud, bucket, scope, vm, signature, *, pending=False):
     """Only skip a matching state while its verified object still exists."""
-    marker = launch_root() / "last-checkpoint"
+    marker = launch_root() / ("pending-github" if pending else "last-checkpoint")
     try:
         prior, key, checksum = marker.read_text().splitlines()
     except (OSError, ValueError):
@@ -99,7 +99,13 @@ def previous_save(cloud, bucket, scope, vm, signature):
         return None
     item = cloud.call(f"{STORAGE}/{bucket}/o/" + key.replace("/", "%2F"), missing=True)
     if item and item.get("md5Hash") == checksum:
-        return restore.recovery_id(key)
+        return PendingCheckpoint(
+            "unchanged · Save ID: " + restore.recovery_id(key),
+            key,
+            signature,
+            checksum,
+            True,
+        )
     return None
 
 
@@ -116,10 +122,10 @@ class PendingCheckpoint:
         return restore.recovery_id(self.key)
 
 
-def record_checkpoint(checkpoint):
+def record_checkpoint(checkpoint, *, pending=False):
     """Publish the marker only if a newer archive hasn't already completed."""
     root = launch_root()
-    marker = root / "last-checkpoint"
+    marker = root / ("pending-github" if pending else "last-checkpoint")
     with (root / "checkpoint.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
@@ -156,6 +162,7 @@ def backup(
     captured=None,
     sources=None,
     automatic=False,
+    sync=None,
 ):
     """Verify the attached identity and bucket before creating an immutable archive."""
     cloud = Cloud()
@@ -173,7 +180,8 @@ def backup(
         repository = restore.repository_id(
             credential_free_remote(origin), repo.name, branch
         )
-    if automatic:
+    launch_branch, launch_repository = branch, repository
+    if automatic or sync and git_sync.github_origin(repo):
         active, origin, revision = recovery.checkpoint_target(repo, branch, revision)
         if active != branch:
             if restore.repository_id(origin, repo.name, branch) != repository:
@@ -196,7 +204,26 @@ def backup(
                 signature,
             )
         ):
-            return f"unchanged · Save ID: {prior}"
+            return prior.message
+        if (
+            sync
+            and sources[1] == 0
+            and (
+                pending := previous_save(
+                    cloud,
+                    bucket,
+                    restore.prefix(owner, repository, revision),
+                    vm,
+                    signature,
+                    pending=True,
+                )
+            )
+        ):
+            # Retry the same commit without uploading a second recovery object.
+            sync.target(repo, launch_repository, launch_branch)
+            if sync.slug:
+                sync.branch, sync.commit = branch, captured[0][1]
+                return pending
     with tempfile.TemporaryDirectory(dir=Path.home()) as tmp:
         directory = Path(tmp)
         progress.stage("Collecting Git changes and VIPER pointers")
@@ -213,7 +240,18 @@ def backup(
                 new_pointers = len(recovery.untracked(repo) & captured[1].keys())
                 if new_pointers:
                     counts += f" · {new_pointers} untracked VIPER pointers"
+        if sync is not None:
+            try:
+                sync.prepare(
+                    repo, archive, info, launch_repository, launch_branch, dry_run
+                )
+            except (ValueError, OSError, subprocess.SubprocessError) as exc:
+                sync.error = str(exc)
+            if dry_run and sync.slug:
+                counts += f" · GitHub {sync.branch} (would sync)"
         if dry_run:
+            if sync and sync.error:
+                raise ValueError(sync.error)
             restore.prefix(owner, repository, revision)
             return f"preview · {counts} · gs://{bucket}"
         vm, _ = metadata("instance/name")
@@ -226,6 +264,11 @@ def backup(
                 "storage",
                 "cp",
                 "--if-generation-match=0",
+                *(
+                    [f"--custom-metadata=dgcloud-head={sync.commit}"]
+                    if sync and sync.commit
+                    else []
+                ),
                 f"--account={cloud.service_account}",
                 f"--project={cloud.project}",
                 archive,
@@ -268,6 +311,15 @@ def backup(
         )
     if not complete:
         result = f"partial · {result}"
+    if sync and sync.commit and complete:
+        try:
+            sync.install(repo, captured)
+            if automatic:
+                signature = fingerprint(
+                    ((sync.branch, sync.commit, b"", b""), captured[1]), ({}, 0)
+                )
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            sync.error = str(exc)
     if automatic:
         return PendingCheckpoint(result, key, signature, obj["md5Hash"], complete)
     return result
@@ -396,19 +448,21 @@ def save_project(project, *, dry_run=False, automatic=False, emergency=False):
             "running dgcloud release with --no-save."
         )
     # A checkpoint preserves the active branch even when stashes block release.
-    before = None if automatic else recovery_inputs(repo)
+    sync = git_sync.Sync()
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         uploads = pool.submit(publications, repo, dry_run=dry_run)
         with contextlib.ExitStack() as stack:
-            if automatic and not dry_run:
+            if not dry_run:
                 lock = stack.enter_context(
                     (launch_root() / "checkpoint.lock").open("a")
                 )
                 fcntl.flock(lock, fcntl.LOCK_EX)
+            before = None if automatic else recovery_inputs(repo)
             outcome = backup(
                 repo,
                 rev,
                 name,
+                sync=sync,
                 dry_run=dry_run,
                 automatic=automatic,
                 captured=before[0] if before else None,
@@ -424,8 +478,23 @@ def save_project(project, *, dry_run=False, automatic=False, emergency=False):
             and (emergency or (launch_root() / "watch-saves").is_file())
         )
         archive = f"Save ID: {checkpoint.ident}" if checkpoint else saved
-        if emergency and not dry_run and not uploads.done():
-            notify(f"{archive} · VIPER publication check pending")
+        if emergency and not dry_run and (sync.commit or not uploads.done()):
+            notify(f"{archive} · publication checks pending")
+        installed = (
+            sync.commit and not sync.error and not saved.startswith("partial · ")
+        )
+        if installed:
+            progress.stage("Pushing and verifying the GitHub branch")
+            try:
+                git_sync.publish(repo, sync.slug, sync.branch, sync.commit)
+                saved += f" · GitHub {sync.branch} {sync.commit[:7]} pushed"
+            except (
+                OSError,
+                ValueError,
+                RuntimeError,
+                subprocess.SubprocessError,
+            ) as exc:
+                sync.error = str(exc)
         try:
             progress.stage("Checking VIPER publications")
             result = uploads.result()
@@ -437,6 +506,31 @@ def save_project(project, *, dry_run=False, automatic=False, emergency=False):
                 return f"{saved} · VIPER publication incomplete"
             raise RuntimeError(f"{saved} · {error}") from error
 
+        if sync.error:
+            failure = f"{archive} · GitHub sync failed. {sync.error}"
+            if automatic:
+                if installed and checkpoint:
+                    record_checkpoint(checkpoint, pending=True)
+                if announce:
+                    notify(failure)
+                return failure
+            raise RuntimeError(failure)
+        if installed:
+            # A later verified push of this branch also publishes earlier commits.
+            with (launch_root() / "checkpoint.lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                marker = launch_root() / "pending-github"
+                with contextlib.suppress(OSError, ValueError):
+                    _, key, _ = marker.read_text().splitlines()
+                    if (
+                        restore.repository_id(
+                            git_sync.github_origin(repo), repo.name, sync.branch
+                        )
+                        in key.split("/")
+                        and recovery.checkout_head(repo) == sync.commit
+                        and recovery._branch(repo) == sync.branch
+                    ):
+                        marker.unlink()
         if checkpoint:
             if checkpoint.complete:
                 try:
@@ -448,11 +542,22 @@ def save_project(project, *, dry_run=False, automatic=False, emergency=False):
                 status = (
                     "Autosave verified" if checkpoint.complete else "Partial autosave"
                 )
-                notify(f"{status}. {archive} (current branch only).")
+                github = (
+                    f" GitHub {sync.branch} · {sync.commit[:7]} pushed."
+                    if sync.commit and checkpoint.complete
+                    else ""
+                )
+                notify(f"{status}. {archive} (current branch only).{github}")
         elif emergency and saved.startswith("unchanged"):
             notify(saved)
     if not dry_run and before is not None:
         after = recovery_inputs(repo)
+        if sync.commit and not saved.startswith("partial · "):
+            before = (
+                ((sync.branch, sync.commit, b"", b""), before[0][1]),
+                before[1],
+                ({}, 0),
+            )
         if after[:2] != before[:2]:
             raise RuntimeError(
                 "Project changed during save. Pause edits and uploads, then retry."

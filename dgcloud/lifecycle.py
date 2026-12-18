@@ -830,6 +830,13 @@ def save_one(cloud, vm, *, dry_run=False, mode=None):
             return save_notifications(mode, ident)
         return save_here(dry_run=dry_run, instance_id=ident)
     ssh, flags = ssh_route(cloud, vm)
+    if (
+        not mode
+        and not dry_run
+        and getattr(getattr(cloud, "settings", None), "ssh_forward_agent", False)
+        is True
+    ):
+        flags = ["-A" if flag == "-a" else flag for flag in flags]
     command = (
         f'test "$(hostname -s)" = {name} && '
         f'exec "$HOME/.local/bin/dgcloud" save --instance-id {ident}'
@@ -881,6 +888,12 @@ def save_notifications(mode, instance_id=None):
     setting = "on" if marker.is_file() else "off"
     message = f"Periodic saves every 5 minutes · notifications {setting}"
     if mode == "status":
+        try:
+            _, pending, _ = (root / "pending-github").read_text().splitlines()
+        except (FileNotFoundError, ValueError):
+            pending = None
+        if pending:
+            message += f" · GitHub pending {recovery_id(pending)}"
         try:
             _, key, _ = (root / "last-checkpoint").read_text().splitlines()
         except (FileNotFoundError, ValueError):

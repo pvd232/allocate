@@ -405,6 +405,8 @@ def _read(archive):
     if (
         not isinstance(meta, dict)
         or meta.get("format") != 1
+        or not isinstance(meta.get("base"), str)
+        or not OID.fullmatch(meta["base"])
         or not isinstance(meta.get("head"), str)
         or not OID.fullmatch(meta["head"])
         or "tracked.patch" not in entries
@@ -488,11 +490,7 @@ def _check_case(repo, tree, env):
 def _replay(repo, archive, revision, *, isolated, checkout):
     """Share archive checks across save, preview, local restore and fresh workers."""
     meta, entries = _read(archive)
-    if (
-        not OID.fullmatch(revision)
-        or revision != meta.get("base")
-        or _branch(repo) != meta.get("branch")
-    ):
+    if not OID.fullmatch(revision) or _branch(repo) != meta.get("branch"):
         raise ValueError("Recovery requires the original launch branch and commit")
     with tempfile.TemporaryDirectory() as directory:
         tmp = Path(directory).resolve()
@@ -508,6 +506,21 @@ def _replay(repo, archive, revision, *, isolated, checkout):
         staged, working, files = _trees(
             repo, tmp, env | {"GIT_INDEX_FILE": str(tmp / "index")}, meta, entries
         )
+        if revision != meta["base"]:
+            # A fresh GitHub clone can already contain the published tree.
+            # Validate the actual commit and tree independently of GCS metadata.
+            parents = (
+                _git(repo, "rev-list", "-1", "--parents", revision).decode().split()
+            )
+            if (revision != meta["head"] and parents != [revision, meta["head"]]) or (
+                _git(repo, "rev-parse", revision + "^{tree}").decode().strip()
+                != working
+            ):
+                raise ValueError(
+                    "Recovery requires the original launch branch and commit"
+                )
+            meta["head"] = revision
+            staged = working
         changes = _changes(repo, revision, working, env=env)
         if checkout:
             _check_case(repo, working, env)

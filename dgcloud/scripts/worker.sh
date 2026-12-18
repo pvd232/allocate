@@ -19,6 +19,10 @@ case ":$PATH:" in
     *":$HOME/.local/bin:"*) ;;
     *) export PATH="$HOME/.local/bin:$PATH" ;;
 esac
+# Share only an explicitly forwarded session with this worker's save timer.
+if [[ -S ${SSH_AUTH_SOCK:-} ]]; then
+    ln -sfnT -- "$SSH_AUTH_SOCK" "$HOME/tools/dgcloud/save-agent"
+fi
 PATHS
 # SSH commands can skip .bashrc and the user's login PATH.
 if ! command -v dgcloud >/dev/null && [[ ! -e /usr/local/bin/dgcloud && ! -L /usr/local/bin/dgcloud ]]; then

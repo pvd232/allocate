@@ -269,6 +269,10 @@ After an account or project switch, dgcloud reads the checkout’s committed VIP
 | `dgcloud bucket delete BUCKET_NAME --plan` | Preview deletion of an empty managed bucket |
 | `dgcloud bucket delete BUCKET_NAME` | Delete that empty bucket |
 
+**GitHub saves.** For a GitHub origin, each complete save commits eligible working files and VIPER pointers together on the current branch. This includes staged and unstaged edits. dgcloud verifies a recovery archive first, pushes without force and checks the exact branch commit on GitHub. A failed push, incomplete publication or partial save blocks normal release. The lease deadline still applies. A local project without a GitHub origin uses archive recovery alone.
+
+The timer uses the worker's GitHub credentials or an SSH agent you explicitly forward. Forwarding lasts for the SSH connection. A disconnected worker needs its own GitHub write access for immediate publication. While a push is pending, the timer retries it without reuploading unchanged work. Check the archive ID with `dgcloud save --status`. Use `dgcloud save --plan` to preview without committing or pushing.
+
 From the same checkout on your laptop, release today's worker and resume on a fresh one tomorrow. Release saves first. Preview a snapshot with `dgcloud save cpu --plan`. To take an extra snapshot while you work, run `dgcloud save cpu` from the laptop or `dgcloud save` on the worker.
 
 ```sh
@@ -296,7 +300,7 @@ The worker checks the active branch when the service starts, every five minutes 
 
 The settings return immediately and persist on that worker. From the launch computer, add a target such as `dgcloud save cpu --watch` to select specific running workers. Spot reclamation triggers an emergency check and always attempts to broadcast its result. Managed buckets expire recovery archives after 30 days. Stashes and other branches require separate backups.
 
-Recovery keeps unpublished commits on the launch branch, staged and unstaged edits, eligible untracked source files and VIPER pointers. New source files restore as untracked. A skipped file leaves the rest of the save intact. Check `dgcloud save --plan` on the worker for counts. A partial save prevents automatic deletion by `dgcloud release`. Lease expiry still deletes the VM.
+Recovery keeps unpublished commits on the launch branch, staged and unstaged edits, eligible untracked source files and VIPER pointers. Restoring the original launch revision preserves the saved index and untracked files. Starting at the verified GitHub commit keeps those files committed. A skipped file leaves the rest of the save intact. Check `dgcloud save --plan` on the worker for counts. A partial save prevents automatic deletion by `dgcloud release`. Lease expiry still deletes the VM.
 
 CPU, GPU and local restores automatically fetch published VIPER snapshots into the project cache. dgcloud uses the launch commit's VIPER workspace and the selected recovery bucket. Local restores use the project's `.venv/bin/python`. Missing pointers produce a warning. A failed download or verification stops the restore after Git recovery. Previews and history listings skip downloads of VIPER artifacts.
 

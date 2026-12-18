@@ -106,8 +106,8 @@ def _rows(cloud, bucket, source, all_revisions):
         else f"allocate/recovery/{owner}/"
     )
     query = {
-        "prefix": scope if all_revisions else scope + source.revision + "/",
-        "fields": "nextPageToken,items(name,generation,size)",
+        "prefix": scope,
+        "fields": "nextPageToken,items(name,generation,size,metadata)",
     }
     rows = []
     while True:
@@ -124,12 +124,19 @@ def _rows(cloud, bucket, source, all_revisions):
             match = _OBJECT.fullmatch(suffix)
             if not match:
                 continue
+            compatible = bool(
+                source
+                and source.revision
+                in (match["base"], (item.get("metadata") or {}).get("dgcloud-head"))
+            )
+            if not all_revisions and not compatible:
+                continue
             stamp = match["stamp"]
             rows.append(
                 {
                     "id": recovery_id(key),
                     "base": match["base"],
-                    "compatible": bool(source and match["base"] == source.revision),
+                    "compatible": compatible,
                     "worker": match["worker"],
                     "saved": dt.datetime.fromtimestamp(
                         int(stamp[:10]), dt.UTC

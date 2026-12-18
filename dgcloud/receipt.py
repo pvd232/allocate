@@ -18,6 +18,7 @@ def block(title, rows):
 def recovery_details(title, parts, *, branch="", bucket=""):
     """Group recovery counts while retaining warnings and older worker details."""
     git, viper, notes = [], [], []
+    github = ""
     sources = pointers = 0
     for part in parts:
         if match := re.fullmatch(r"(\d+) tracked changes?", part):
@@ -36,6 +37,10 @@ def recovery_details(title, parts, *, branch="", bucket=""):
             viper.append(f"{n}/{n} {unit} complete")
         elif re.fullmatch(r"\d+ (retried|to retry|pending)", part):
             viper.append(part)
+        elif part.startswith("GitHub "):
+            github = part.removeprefix("GitHub ")
+            if match := re.fullmatch(r"(\S+) ([0-9a-f]+) pushed", github):
+                github = f"{match[1]} · {match[2]} · pushed ✓"
         elif part.startswith("gs://") and not bucket:
             bucket = part
         else:
@@ -53,6 +58,7 @@ def recovery_details(title, parts, *, branch="", bucket=""):
         title,
         [
             ("Branch", branch),
+            ("GitHub", github),
             ("Git", " · ".join(git)),
             ("VIPER", " · ".join(viper)),
             ("Bucket", bucket),
@@ -69,7 +75,15 @@ def save(label, message):
     if parts[0] == "Periodic saves every 5 minutes":
         rows = [("Interval", "Every 5 minutes")]
         for part in parts[1:]:
-            if part.startswith("notifications "):
+            if part.startswith("GitHub pending "):
+                rows.append(
+                    (
+                        "GitHub",
+                        "Push pending · archive "
+                        + part.removeprefix("GitHub pending "),
+                    )
+                )
+            elif part.startswith("notifications "):
                 rows.append(("Notifications", part.removeprefix("notifications ")))
             else:
                 rows.append(("Last save", part.removeprefix("Save ID: ")))

@@ -369,6 +369,7 @@ _MODULES = (
     "examples",
     "gcp_setup",
     "git_access",
+    "git_sync",
     "iap",
     "image_recipe",
     "images",

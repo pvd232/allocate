@@ -491,6 +491,7 @@ class GitWorker(WorkerCase):
 
         with (
             patch.object(preempt.subprocess, "run", side_effect=dispatch),
+            patch("dgcloud.git_sync.publish"),
             redirect_stdout(io.StringIO()) as journal,
         ):
             preempt.save_here(automatic=True, instance_id="42")
@@ -524,7 +525,7 @@ class GitWorker(WorkerCase):
         self.assertNotIn(restore.recovery_id(keys[-1]), journal.getvalue())
         with self.assertRaisesRegex(ValueError, "stashes"):
             preempt.save_here()
-        git(self.repo, "restore", "file")
+        git(self.repo, "reset", "--hard", base)
         recovery.apply(self.repo, archive, base, dry_run=False)
         self.assertEqual(source.read_text(), "unsaved")
 

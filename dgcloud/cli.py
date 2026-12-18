@@ -537,7 +537,7 @@ def _parse_command(argv):
         help="Print zone details and hourly USD rates as JSON",
     )
     for action, description in (
-        ("save", "Save Git edits, new source files and VIPER pointers"),
+        ("save", "Commit eligible work, push to GitHub, check VIPER and save recovery"),
         ("status", "Show VM state and remaining runtime"),
         ("time", "Show time left on each VM"),
         ("cost", "Estimate compute and boot disk cost in USD"),

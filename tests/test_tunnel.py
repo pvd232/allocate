@@ -5,6 +5,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -235,6 +236,33 @@ class Tunnel(unittest.TestCase):
             )
             self.assertEqual(link, expected["selfLink"])
         subprocess.run(["bash", "-n", project.SCRIPTS / "check_tunnel.sh"], check=True)
+
+    def test_image_tunnel_uses_synced_python_for_seed_and_verify(self):
+        # Fail immediately if either path calls the host interpreter.
+        work = self.home.resolve()
+        host = work / "python3"
+        host.write_text("#!/bin/sh\nexit 99\n")
+        host.chmod(0o755)
+        (work / "check_python.sh").write_text("exit 0\n")
+        (work / "tunnel_tools.py").write_text(
+            "import sys\n"
+            "print(sys.executable, *sys.argv[1:], sep='\\n')\n"
+        )
+        seed = work / "seed dir"
+        for args, env, action, dest in [
+            (["seed", seed], seed / "check", "install", seed / "tunnel"),
+            ([], work / ".venv", "claim", work / "tunnel"),
+        ]:
+            python = env / "bin/python"
+            python.parent.mkdir(parents=True)
+            python.symlink_to(sys.executable)
+            output = subprocess.check_output(
+                ["bash", project.SCRIPTS / "check_tunnel.sh", *args],
+                cwd=work,
+                env=dict(os.environ, PATH=f"{work}:{os.environ['PATH']}"),
+                text=True,
+            )
+            self.assertEqual(output.splitlines(), [str(python), action, str(dest)])
 
     def test_cached_and_downloaded_setup_wait_for_readiness(self):
         for cached in (True, False):

@@ -280,7 +280,7 @@ def _digests(files):
 
 def snapshot(
     repo: Path, revision: str, directory: Path, *, captured=None, sources=None
-) -> Path:
+) -> tuple[Path, dict]:
     """Save commits since launch and tracked edits without changing the index."""
     if not OID.fullmatch(revision):
         raise ValueError("Invalid launch revision")
@@ -350,7 +350,6 @@ def snapshot(
 def _archive(repo, directory, metadata, entries, working):
     archive = directory / "recovery.tar.gz"
     entries["revision.json"] = json.dumps(metadata).encode()
-    (directory / "revision.json").write_bytes(entries["revision.json"])
     entries["tracked.patch"] = working
     with tarfile.open(archive, "w:gz", compresslevel=1) as out:
         for name, data in sorted(entries.items()):
@@ -361,7 +360,7 @@ def _archive(repo, directory, metadata, entries, working):
             raise ValueError("Recovery archive exceeds 64 MiB")
     # A save can be the last copy of this worker. Replay its actual archive first.
     _replay(repo, archive, metadata["base"], isolated=True, checkout=False)
-    return archive
+    return archive, metadata
 
 
 def _read(archive):

@@ -150,10 +150,9 @@ def backup(
     with tempfile.TemporaryDirectory(dir=Path.home()) as tmp:
         directory = Path(tmp)
         progress.stage("Collecting Git changes and VIPER pointers")
-        archive = recovery.snapshot(
+        archive, info = recovery.snapshot(
             repo, revision, directory, captured=captured, sources=sources
         )
-        info = json.loads((directory / "revision.json").read_text())
         if info["branch"] != branch:
             raise ValueError("Switch back to the launch branch before saving.")
         counts = restore.counts(info)

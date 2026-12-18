@@ -68,7 +68,7 @@ class Discovery(WorkerCase):
         }
 
     def save(self):
-        self.archive = recovery.snapshot(self.repo, self.revision, self.archive_dir)
+        self.archive, _ = recovery.snapshot(self.repo, self.revision, self.archive_dir)
         self.pages = [[self.item(1)]]
 
     def download(self, cmd, **kwargs):

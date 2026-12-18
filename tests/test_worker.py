@@ -392,7 +392,7 @@ class GitWorker(WorkerCase):
         (pointers / good).write_text("b" * 64 + "\n")
         (pointers / ("c" * 64 + ".sha256")).symlink_to(pointers / good)
         (pointers / ("d" * 64 + ".sha256")).write_text("invalid")
-        archive = recovery.snapshot(self.repo, self.revision, self.root)
+        archive, _ = recovery.snapshot(self.repo, self.revision, self.root)
         with tarfile.open(archive) as data:
             self.assertEqual(
                 set(data.getnames()),

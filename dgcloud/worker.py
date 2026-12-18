@@ -6,6 +6,7 @@ import shlex
 import shutil
 import subprocess
 import tarfile
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -327,6 +328,7 @@ def select_image(cloud, kind, choice, source=None, *, with_tunnel=False):
             and details["match"] == "fallback"
             and details.get("expected")
             and source.recovery is None
+            and not adjacent_viper(source)
         ):
             details = dict(
                 details,
@@ -411,6 +413,44 @@ def tools():
     )
 
 
+def adjacent_viper(source):
+    """Resolve the editable sibling from the same GitHub owner as the project."""
+    if not source or "pyproject.toml" not in source.manifests:
+        return None
+    tool = tomllib.loads(source.manifests["pyproject.toml"].decode()).get("tool", {})
+    dep = tool.get("uv", {}).get("sources", {}).get("viper-provenance")
+    if not isinstance(dep, dict) or dep.get("path") != "../viper":
+        return None
+    pin = tool.get("dgcloud", {}).get("viper-revision")
+    if not isinstance(pin, str) or not re.fullmatch(r"[0-9a-f]{40}", pin):
+        raise ValueError("Set tool.dgcloud.viper-revision to the full VIPER commit")
+    match = re.fullmatch(
+        r"(https://github[.]com/|git@github[.]com:|ssh://git@github[.]com/)"
+        r"([A-Za-z0-9-]+)/[A-Za-z0-9_.-]+",
+        source.origin,
+    )
+    if not match or source.name == "viper":
+        raise ValueError("Adjacent VIPER requires a GitHub project origin")
+    return f"{match[1]}{match[2]}/viper.git", pin
+
+
+def bundle_viper(directory, origin, pin):
+    """Fetch the pinned commit on the launch host and ship only its history."""
+    repo = directory / "viper.git"
+    bundle = directory / "viper.bundle"
+    subprocess.run(["git", "init", "--bare", "-q", repo], check=True)
+    git = ["git", "-C", repo]
+    if origin.startswith("https://") and shutil.which("gh"):
+        git += ["-c", "credential.https://github.com.helper=!gh auth git-credential"]
+    subprocess.run(
+        [*git, "fetch", "-q", "--no-tags", origin, pin], check=True, timeout=180
+    )
+    ref = "refs/heads/dgcloud-viper"
+    subprocess.run([*git, "update-ref", ref, pin], check=True)
+    subprocess.run([*git, "bundle", "create", bundle.resolve(), ref], check=True)
+    return bundle
+
+
 def package(directory, source=None):
     """Ship only the pinned bundle and recovery selected for this launch."""
     output = directory / "worker.tar"
@@ -422,6 +462,13 @@ def package(directory, source=None):
             archive.add(path, arcname=name, recursive=False)
         if source:
             archive.add(source.bundle, arcname="source.bundle", recursive=False)
+            sibling = adjacent_viper(source)
+            if sibling:
+                archive.add(
+                    bundle_viper(directory, *sibling),
+                    arcname="viper.bundle",
+                    recursive=False,
+                )
             if source.recovery is not None:
                 if source.recovery.is_symlink() or not source.recovery.is_file():
                     raise ValueError("Expected a regular recovery archive")
@@ -455,6 +502,9 @@ def install(
             match,
             source.bucket or "",
         ]
+        sibling = adjacent_viper(source)
+        if sibling:
+            args.extend(sibling)
     elif bare_bucket:
         args += ["", bare_bucket]
     command = (

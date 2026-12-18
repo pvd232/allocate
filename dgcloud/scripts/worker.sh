@@ -4,7 +4,7 @@ set -euo pipefail
 umask 077
 infra=$PWD
 scripts=$infra/dgcloud/scripts
-trap 'rm -f -- "$infra/source.bundle" "$infra/recovery.tar.gz"' EXIT
+trap 'rm -f -- "$infra/source.bundle" "$infra/viper.bundle" "$infra/recovery.tar.gz"' EXIT
 settings=$1 model=$2 seed=$3
 shift 3
 project=${1:-}
@@ -95,6 +95,16 @@ fi
 # The Spot watcher can save the checkout once its original base is recorded.
 printf '%s\n' "$branch" > "$infra/launch-branch"
 printf '%s\n' "$revision" > "$infra/launch-revision"
+if [[ -f $infra/viper.bundle ]]; then
+    sibling="$HOME/projects/viper"
+    [[ ! -e $sibling && ! -L $sibling ]]
+    git clone --quiet --single-branch --branch dgcloud-viper -- "$infra/viper.bundle" "$sibling"
+    [[ $(git -C "$sibling" rev-parse HEAD) == "${10}" ]]
+    git -C "$sibling" remote set-url origin "$9"
+    git -C "$sibling" config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
+    git -C "$sibling" branch --unset-upstream
+    printf 'VIPER %s installed at %s\n' "${10}" "$sibling"
+fi
 if [[ -f uv.lock && -f pyproject.toml ]]; then
     if ! command -v uv >/dev/null; then
         bash "$scripts/install_uv.sh" "$HOME/.local/bin/uv"

@@ -322,3 +322,12 @@ The [release checker](docs/release-checker.md) compares attempted deletions with
 ## License
 
 [MIT](LICENSE)
+
+### Editable VIPER dependency
+
+For a uv project using `viper-provenance = { path = "../viper", editable = true }`,
+set `viper-revision` under `[tool.dgcloud]` in `pyproject.toml` to a full 40-character
+Git commit. The launch host fetches that commit from the same GitHub owner's
+`viper` repository. CPU and GPU workers install it at `~/projects/viper` before
+locked sync. Existing compatible images remain usable. A cache miss uses Ubuntu
+because a manifest-only image builder lacks the sibling source.

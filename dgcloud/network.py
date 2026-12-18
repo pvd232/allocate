@@ -61,7 +61,7 @@ def _gcloud(cloud, *args):
 
 
 def bindings(cloud):
-    """Read project IAM for onboarding only. Provisioning never changes IAM."""
+    """Read project IAM for onboarding."""
     policy = _gcloud(cloud, "projects", "get-iam-policy", cloud.project)
     return json.loads(policy).get("bindings", [])
 

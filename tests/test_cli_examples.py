@@ -649,13 +649,18 @@ class ExampleInvocations(unittest.TestCase):
             (("gpu", "--duration", "4h", "--tunnel", "gpu-secret"), "gpu-secret"),
         ]:
             with self.subTest(args=args):
-                reference = f"projects/secret-project/secrets/{secret}/versions/2"
+                reference = (
+                    "projects/secret-project/secrets/cpu-secret/versions/2"
+                    if secret == "cpu-secret"
+                    else "projects/research-lab/secrets/gpu-secret/versions/latest"
+                )
                 holder = dict(
                     self.effects["leases.admit"].return_value,
                     labels={"allocate-tunnel": tunnel_label(reference)},
                 )
                 self.cloud.call.side_effect = [
                     {},
+                    *([self.tunnel_policy()] if secret == "gpu-secret" else []),
                     {"items": {"zones/us-east4-a": {"instances": [holder]}}},
                 ]
                 receipt = self.launch_json(*args)
@@ -667,6 +672,101 @@ class ExampleInvocations(unittest.TestCase):
                 )
         self.effects["project.build"].assert_not_called()
 
+    def tunnel_policy(self):
+        return {
+            "bindings": [
+                {
+                    "role": "roles/secretmanager.secretAccessor",
+                    "members": ["serviceAccount:" + self.cloud.service_account],
+                }
+            ]
+        }
+
+    def test_named_tunnel_grant_precedes_launch_and_repeats_without_write(self):
+        import subprocess
+
+        secret = "demo-personal"
+        reference = f"projects/research-lab/secrets/{secret}/versions/latest"
+        holder = dict(
+            self.effects["leases.admit"].return_value,
+            labels={"allocate-tunnel": tunnel_label(reference)},
+        )
+        inventory = {"items": {"zones/us-east4-a": {"instances": [holder]}}}
+        self.cloud.call.side_effect = [
+            {},
+            {},
+            self.tunnel_policy(),
+            inventory,
+            {},
+            self.tunnel_policy(),
+            inventory,
+        ]
+
+        def grant(command, **kwargs):
+            self.effects["leases.admit"].assert_not_called()
+            self.effects["worker.install"].assert_not_called()
+            self.assertEqual(
+                command[:4], ["gcloud", "secrets", "add-iam-policy-binding", secret]
+            )
+            self.assertIn("--account=user@example.org", command)
+            self.assertIn("--project=research-lab", command)
+            self.assertIn(
+                "--member=serviceAccount:allocate-worker@research-lab.iam.gserviceaccount.com",
+                command,
+            )
+            self.assertIn("--role=roles/secretmanager.secretAccessor", command)
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        with patch("dgcloud.network.subprocess.run", side_effect=grant) as run:
+            for _ in range(2):
+                self.launch_json("cpu", "--tunnel", secret)
+            run.assert_called_once()
+        calls = self.cloud.call.call_args_list
+        for i in (1, 2, 5):
+            self.assertEqual(
+                calls[i].args,
+                (
+                    "https://secretmanager.googleapis.com/v1/projects/research-lab/secrets/demo-personal:getIamPolicy?options.requestedPolicyVersion=3",
+                ),
+            )
+        self.assertEqual(self.effects["worker.install"].call_count, 2)
+        self.assertEqual(
+            self.effects["worker.install"].call_args.kwargs["tunnel"], reference
+        )
+
+    def test_tunnel_failed_or_unconfirmed_grant_blocks_launch(self):
+        import subprocess
+
+        for code in (1, 0):
+            self.cloud.call.side_effect = [{}, {}, {}]
+            with (
+                self.subTest(code=code),
+                patch(
+                    "dgcloud.network.subprocess.run",
+                    return_value=subprocess.CompletedProcess(
+                        [], code, "", "ERROR: denied"
+                    ),
+                ) as run,
+                self.assertRaises(SystemExit),
+            ):
+                self.launch_json("cpu", "--tunnel", "demo-personal")
+            run.assert_called_once()
+            for task in ("project.build", "leases.admit", "worker.install"):
+                self.effects[task].assert_not_called()
+
+    def test_tunnel_checkout_cannot_redirect_worker(self):
+        self.effects["config.resolve"].side_effect = [
+            replace(
+                self.settings,
+                service_account="other@research-lab.iam.gserviceaccount.com",
+            ),
+            self.settings,
+        ]
+        with self.assertRaises(SystemExit):
+            self.launch_json("cpu", "--tunnel", "demo-personal")
+        self.client.assert_not_called()
+        self.effects["worker.install"].assert_not_called()
+
     def test_tunnel_conflict_during_admission_releases_new_worker(self):
         self.effects["leases.release"].side_effect = None
         label = tunnel_label("projects/research-lab/secrets/research/versions/latest")
@@ -675,6 +775,7 @@ class ExampleInvocations(unittest.TestCase):
         )
         self.cloud.call.side_effect = [
             {},
+            self.tunnel_policy(),
             {
                 "items": {"zones/us-east4-a": {"instances": [holder]}},
                 "nextPageToken": "2",
@@ -683,7 +784,7 @@ class ExampleInvocations(unittest.TestCase):
         ]
         with self.assertRaises(SystemExit):
             self.launch_json("cpu", "--bare", "--tunnel", "research")
-        self.assertEqual(self.cloud.call.call_count, 3)
+        self.assertEqual(self.cloud.call.call_count, 4)
         self.effects["leases.release"].assert_called_once_with(
             self.cloud, VALUES["VM_NAME"]
         )
@@ -691,7 +792,7 @@ class ExampleInvocations(unittest.TestCase):
         self.effects["lifecycle.connect"].assert_not_called()
 
     def test_tunnel_image_build_failure_precedes_admission(self):
-        self.cloud.call.return_value = {}
+        self.cloud.call.side_effect = [{}, self.tunnel_policy()]
         self.effects["project.selection"].return_value = {
             "project": "demo",
             "expected": VALUES["IMAGE_NAME"],

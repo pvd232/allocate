@@ -77,9 +77,12 @@ class Settings:
                 "Supply --tunnel SECRET or set tunnel.secret in ~/.config/dgcloud/config.toml"
             )
         _validate("tunnel.secret", name, _RULES["tunnel_secret"])
-        project = self.tunnel_project or self.project
+        project = (
+            (self.tunnel_project or self.project) if secret is True else self.project
+        )
         _validate("tunnel.project", project, _RULES["project"])
-        return f"projects/{project}/secrets/{name}/versions/{self.tunnel_version}"
+        version = self.tunnel_version if secret is True else "latest"
+        return f"projects/{project}/secrets/{name}/versions/{version}"
 
 
 class ContextError(ValueError):

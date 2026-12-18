@@ -33,7 +33,8 @@ class Tunnel(unittest.TestCase):
         self.assertIsNone(settings.tunnel_resource(None))
         self.assertEqual(settings.tunnel_resource(True), REFERENCE)
         self.assertEqual(
-            settings.tunnel_resource("second"), REFERENCE.replace("research", "second")
+            settings.tunnel_resource("second"),
+            "projects/worker-project/secrets/second/versions/latest",
         )
         self.assertNotIn("secret-project", config.render_for_worker(settings))
         self.assertNotIn("tunnel", config.render_for_worker(settings))

@@ -132,6 +132,60 @@ def worker_is_owner(cloud):
     )
 
 
+def ensure_tunnel_access(cloud, resource):
+    """Confirm the selected worker's secret binding before provisioning compute."""
+    match = re.fullmatch(
+        r"projects/([a-z0-9-]+)/secrets/([A-Za-z0-9_-]+)/versions/[A-Za-z0-9_-]+",
+        resource,
+    )
+    if not match:
+        raise ValueError("Invalid tunnel secret reference")
+    project, name = match.groups()
+    url = f"https://secretmanager.googleapis.com/v1/projects/{project}/secrets/{name}"
+    if cloud.account == cloud.service_account:
+        # Nested launches already run as the identity that needs access.
+        permission = "secretmanager.versions.access"
+        result = cloud.call(
+            url + ":testIamPermissions", "POST", {"permissions": [permission]}
+        )
+        if permission not in result.get("permissions", []):
+            raise ValueError("Enable this tunnel from the launching computer first.")
+        return
+    if project != cloud.project:
+        # Legacy, explicitly configured cross-project tunnels must be pre-authorized.
+        return
+    role = "roles/secretmanager.secretAccessor"
+    member = "serviceAccount:" + cloud.service_account
+
+    def granted():
+        policy = cloud.call(url + ":getIamPolicy?options.requestedPolicyVersion=3")
+        return any(
+            b.get("role") == role
+            and not b.get("condition")
+            and member in b.get("members", [])
+            for b in policy.get("bindings", [])
+        )
+
+    def plan(client):
+        if granted():
+            return []
+        return [
+            (
+                "secrets",
+                "add-iam-policy-binding",
+                name,
+                "--member=" + member,
+                "--role=" + role,
+                "--condition=None",
+            )
+        ]
+
+    if network.apply_setup(cloud, plan) and not granted():
+        raise RuntimeError(
+            "Google has not confirmed worker access to the tunnel secret. Retry the launch."
+        )
+
+
 def set_worker_owner(cloud, enable):
     """Change one binding. Preserve conditional grants and all other members."""
 

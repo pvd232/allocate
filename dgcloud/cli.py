@@ -24,6 +24,7 @@ from dgcloud import (
     accounts,
     buckets,
     config,
+    gcp_setup,
     git_access,
     iap,
     images,
@@ -366,7 +367,7 @@ def parse_cli(argv):
             "--tunnel",
             nargs="?",
             const=True,
-            help="Start Desktop Commander through an OpenAI tunnel. Use a Secret Manager name or the configured tunnel.secret",
+            help="Grant the worker access to the selected secret and start the OpenAI tunnel",
         )
         source = p.add_mutually_exclusive_group()
         source.add_argument(
@@ -718,7 +719,9 @@ def dispatch(cli, args):
     if (
         args.kind in ("start", "stop", "update", "release")
         and args.target not in lifecycle.WORKLOAD
-        and not re.fullmatch(r"(?:dgcloud|allocate)-(?:gpu|cpu)-[0-9]+-[0-9]+", args.target)
+        and not re.fullmatch(
+            r"(?:dgcloud|allocate)-(?:gpu|cpu)-[0-9]+-[0-9]+", args.target
+        )
     ):
         cli.error(f"Use {nomenclature.TARGET_HELP}")
     project = getattr(args, "project", None)
@@ -755,7 +758,13 @@ def dispatch(cli, args):
     # Confirm the very same target used by setup. Never accept a different
     # recipient supplied by the checkout or a concurrent account switch.
     existing = getattr(args, "existing", None)
-    if existing or (args.kind == "init" and args.access and repo is not None):
+    if existing or (
+        repo is not None
+        and (
+            (args.kind == "init" and args.access)
+            or (launching and args.tunnel and not args.plan)
+        )
+    ):
         trusted = existing or config.resolve(gcp_project=args.gcp_project)
         if (trusted.project, trusted.account, trusted.service_account) != (
             settings.project,
@@ -916,6 +925,9 @@ def launch(args, cloud, directory):
     label = worker.tunnel_label(args.tunnel) if args.tunnel else None
     if label and not args.plan:
         worker.check_tunnel(cloud, label)
+        if report["ranked"]:
+            progress.stage("Checking worker access to the tunnel secret")
+            gcp_setup.ensure_tunnel_access(cloud, args.tunnel)
     if (
         selection
         and selection["match"] == "build"

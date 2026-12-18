@@ -22,6 +22,7 @@ if not __package__:
 from dgcloud import (
     __version__,
     accounts,
+    buckets,
     config,
     git_access,
     iap,
@@ -104,6 +105,8 @@ def show_plan(report, *, github=None):
     if saved := report.get("restore"):
         print(f"Restore  {receipt.saved_work(saved)}")
     print(f"Image  {report['image'].rsplit('/', 1)[-1]}")
+    if report.get("bucket"):
+        print(f"Bucket  gs://{report['bucket']}")
     if selection := report.get("image_selection"):
         receipt.show_selection(selection)
     if report.get("tunnel"):
@@ -205,7 +208,7 @@ def parse_cli(argv):
     cli = DgcloudParser(
         prog="dgcloud",
         usage="%(prog)s COMMAND [ARGS] [OPTIONS]",
-        description="Launch and manage CPU and GPU workers on Google Cloud.\nUse dgcloud --owner or dgcloud --worker to change project access.",
+        description="Launch and manage CPU and GPU workers on Google Cloud.\nAccess: dgcloud --owner or dgcloud --worker",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         allow_abbrev=False,
         add_help=False,
@@ -304,6 +307,7 @@ def parse_cli(argv):
                 action="store_true",
                 help="Use available settings and skip prompts",
             )
+    buckets.parser(command("bucket", help="Manage project storage"))
     images.parser(
         command("image", help="Manage verified CPU images"), region_name=region_name
     )
@@ -600,7 +604,7 @@ def parse_cli(argv):
         ("Launch", ("cpu", "gpu", "spot")),
         ("Monitor", ("status", "time", "cost")),
         ("Manage", ("ssh", "save", "restore", "stop", "start", "update", "release")),
-        ("Infrastructure", ("image", "nat")),
+        ("Infrastructure", ("image", "bucket", "nat")),
     ]
     lines = []
     for heading, names in sections:
@@ -628,11 +632,17 @@ def parse_cli(argv):
         or (argv[-1] == "help" and all(not word.startswith("-") for word in argv[:-1]))
     ):
         words = [a for a in argv if a != "help"]
-        depth = 2 if words[:1] in (["image"], ["nat"], ["account"], ["project"]) else 1
+        depth = (
+            2
+            if words[:1] in (["image"], ["bucket"], ["nat"], ["account"], ["project"])
+            else 1
+        )
         argv = [*words[:depth], "--help"]
     if argv[0] in ("account", "project") and len(argv) == 1:
         argv.append("current")
-    if argv[0] in ("nat", "image") and (len(argv) == 1 or argv[1] == "--json"):
+    if argv[0] in ("nat", "image", "bucket") and (
+        len(argv) == 1 or argv[1] == "--json"
+    ):
         argv.insert(1, "list")
     if argv[0] not in sub.choices and not argv[0].startswith("-"):
         cli.error(f"Unknown command {argv[0]!r}. Run 'dgcloud help' to list commands.")
@@ -811,6 +821,8 @@ def _run_configured(cli, args, settings, repo, launching):
     if launching:
         with tempfile.TemporaryDirectory() as directory:
             return launch(args, cloud, Path(directory))
+    if args.kind == "bucket":
+        return buckets.run(cloud, args)
     if args.kind == "image":
         return images.run(cloud, args)
     if args.kind == "restore":
@@ -892,8 +904,15 @@ def launch(args, cloud, directory):
             "Checking project and image" if args.project else "Checking the VM image"
         )
         source, image, revision, selection, saved = ready.result()
-    if source and source.bucket and not saved:
-        project.check_recovery_bucket(cloud, source.bucket)
+    if source:
+        name = (
+            saved["uri"].split("/")[2]
+            if saved and "uri" in saved
+            else buckets.select(cloud, source.bucket)
+        )
+        source = replace(source, bucket=name)
+        if not args.plan and report["ranked"] and name == buckets.default(cloud):
+            buckets.ensure(cloud, name)
     label = worker.tunnel_label(args.tunnel) if args.tunnel else None
     if label and not args.plan:
         worker.check_tunnel(cloud, label)
@@ -938,7 +957,10 @@ def launch(args, cloud, directory):
         details["restore"] = saved
     if source:
         details.update(
-            code_project=source.name, branch=source.branch, revision=source.revision
+            bucket=source.bucket,
+            code_project=source.name,
+            branch=source.branch,
+            revision=source.revision,
         )
         if getattr(source, "dirty", False):
             details["dirty"] = True

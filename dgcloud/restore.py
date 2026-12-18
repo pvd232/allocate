@@ -11,7 +11,7 @@ from dataclasses import replace
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
-from . import ownership, project, recovery
+from . import buckets, ownership, project, recovery
 
 _ID = r"[0-9a-f]{32}"
 _REVISION = r"[0-9a-f]{40}(?:[0-9a-f]{24})?"
@@ -91,11 +91,7 @@ def recovery_id(key):
 
 def discover(cloud, source, *, all_revisions=False):
     """Return newest saves first, with the generation needed for an exact read."""
-    bucket = source.bucket
-    if not bucket:
-        raise ValueError(
-            "Commit a VIPER GCS destination before recovery. Run dgcloud doctor viper."
-        )
+    bucket = buckets.select(cloud, source.bucket)
     number = project.project_number(cloud)
     url = f"{project.STORAGE}/{bucket}"
     project.verify_bucket(bucket, cloud.call(url), number)

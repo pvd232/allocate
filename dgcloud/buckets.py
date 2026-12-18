@@ -1,0 +1,159 @@
+"""Private project storage shared by launches, recovery and bucket commands."""
+
+import json
+from urllib.parse import urlencode
+
+from . import ownership, project
+from .cloud import ApiError
+from .environment import valid_bucket_name
+
+
+def labels(cloud):
+    return {"managed-by": "dgcloud", "owner": ownership.owner_id(cloud)}
+
+
+def default(cloud):
+    return f"dgcloud-{ownership.owner_id(cloud)}"
+
+
+def select(cloud, configured):
+    """Reuse a verified local destination; never provision a foreign name."""
+    if configured and configured != default(cloud):
+        if not valid_bucket_name(configured):
+            raise ValueError("Invalid bucket name")
+        try:
+            info = cloud.call(f"{project.STORAGE}/{configured}")
+        except ApiError as error:
+            if error.status not in (403, 404):
+                raise
+        else:
+            owner = project.project_number(cloud)
+            if str(info["projectNumber"]) == owner and (
+                info.get("labels", {}).get("managed-by") != "dgcloud"
+                or _managed(cloud, info)
+            ):
+                project.verify_bucket(configured, info, owner)
+                return configured
+    return default(cloud)
+
+
+def _managed(cloud, info):
+    return labels(cloud).items() <= info.get("labels", {}).items()
+
+
+def ensure(cloud, name, *, create=True):
+    """Grant access only on a verified dgcloud bucket, preserving other bindings."""
+    if not valid_bucket_name(name):
+        raise ValueError("Invalid bucket name")
+    url = f"{project.STORAGE}/{name}"
+    if create:
+        info = project.bucket(cloud, name, labels=labels(cloud))
+    else:
+        info = cloud.call(url)
+        project.verify_bucket(name, info, project.project_number(cloud))
+    if not _managed(cloud, info):
+        raise ValueError(f"gs://{name} is not managed by dgcloud")
+    if cloud.account == cloud.service_account:
+        project.check_recovery_bucket(cloud, name, worker=True)
+        return info
+    member = "serviceAccount:" + cloud.service_account
+    policy = cloud.call(url + "/iam?optionsRequestedPolicyVersion=3")
+    bindings = policy.setdefault("bindings", [])
+    changed = False
+    for role in ("roles/storage.legacyBucketReader", "roles/storage.objectUser"):
+        binding = next(
+            (b for b in bindings if b["role"] == role and not b.get("condition")), None
+        )
+        if binding is None:
+            binding = {"role": role, "members": []}
+            bindings.append(binding)
+        if member not in binding["members"]:
+            binding["members"].append(member)
+            changed = True
+    if changed:
+        if not policy.get("etag"):
+            raise ValueError("Missing bucket policy version")
+        cloud.call(url + "/iam", "PUT", policy)
+    return info
+
+
+def parser(group):
+    actions = group.add_subparsers(dest="action", metavar="COMMAND")
+    for action, help in (
+        ("list", "List your managed buckets"),
+        ("inspect", "Show bucket details"),
+        ("create", "Create private storage and enable worker access"),
+        ("update", "Repair worker access"),
+        ("delete", "Preview removal of an empty managed bucket"),
+    ):
+        cmd = actions.add_parser(
+            action, help=help, description=help, allow_abbrev=False
+        )
+        if action != "list":
+            cmd.add_argument(
+                "bucket", nargs=None if action == "delete" else "?", help="Bucket name"
+            )
+        if action in ("create", "update"):
+            cmd.add_argument(
+                "--plan", action="store_true", help="Preview without changes"
+            )
+        if action == "delete":
+            cmd.add_argument(
+                "--apply", action="store_true", help="Delete the empty bucket"
+            )
+        cmd.add_argument("--json", action="store_true", help="Print JSON")
+
+
+def run(cloud, args):
+    action = args.action
+    name = getattr(args, "bucket", None) or default(cloud)
+    if not valid_bucket_name(name):
+        raise ValueError("Invalid bucket name")
+    url = f"{project.STORAGE}/{name}"
+    if action == "list":
+        rows = []
+        query = {"project": cloud.project}
+        while True:
+            page = cloud.call(project.STORAGE + "?" + urlencode(query))
+            rows.extend(row for row in page.get("items", []) if _managed(cloud, row))
+            if not page.get("nextPageToken"):
+                break
+            query["pageToken"] = page["nextPageToken"]
+        result = rows
+        message = "\n".join("gs://" + row["name"] for row in rows) or "No buckets"
+    elif action in ("create", "update"):
+        result = (
+            {"name": name, "plan": True}
+            if args.plan
+            else ensure(cloud, name, create=action == "create")
+        )
+        message = f"Would {action} gs://{name}" if args.plan else f"Ready · gs://{name}"
+    else:
+        result = cloud.call(url)
+        if (
+            str(result["projectNumber"]) != project.project_number(cloud)
+            or result["name"] != name
+        ):
+            raise ValueError("Bucket belongs to another project")
+        message = (
+            f"gs://{name} · {result.get('location')} · {result.get('storageClass')}"
+        )
+        if not _managed(cloud, result):
+            raise ValueError("Bucket belongs to a different user or is unmanaged")
+        if action == "delete":
+            if cloud.call(url + "/o?maxResults=1&versions=true").get("items"):
+                raise ValueError("Bucket contains data")
+            if args.apply:
+                cloud.call(
+                    url
+                    + "?ifMetagenerationMatch="
+                    + str(int(result["metageneration"])),
+                    "DELETE",
+                )
+            message = (
+                f"Deleted gs://{name}"
+                if args.apply
+                else f"Would delete gs://{name} · use --apply"
+            )
+            result = {"name": name, "deleted": args.apply}
+    print(json.dumps(result) if args.json else message)

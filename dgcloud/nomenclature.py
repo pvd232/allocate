@@ -28,6 +28,7 @@ OPTION_METAVARS = {
 
 # The same positional identifier must appear under every supported command.
 POSITIONAL_METAVARS = {
+    "bucket": "BUCKET_NAME",
     "label": "NAME",
     "project_id": PROJECT_ID,
     "image_arg": "IMAGE",
@@ -65,6 +66,7 @@ def argument_metavar(prog, names):
 
 # Sample values for parsing documented examples.
 PLACEHOLDERS = {
+    "BUCKET_NAME": "dgcloud-example",
     VM_NAME: "allocate-gpu-1700000000-12",
     GCP_INSTANCE_ID: "1234567890",
     SAVE_ID: "70c85efa29ad",

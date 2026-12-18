@@ -57,7 +57,7 @@ if [[ $seed == 1 ]]; then
 fi
 if [[ -z $project ]]; then exit 0; fi
 
-branch=$2 revision=$3 origin=$4 user_name=$5 user_email=$6 match=$7 autosave=$8
+branch=$2 revision=$3 origin=$4 user_name=$5 user_email=$6 match=$7 bucket=$8
 packages=()
 for command in git curl; do
     command -v "$command" >/dev/null || packages+=("$command")
@@ -82,6 +82,10 @@ if [[ -n $user_email ]]; then git config --local user.email "$user_email"; fi
 if [[ -f $infra/recovery.tar.gz ]]; then
     python3 -IB "$infra/dgcloud/recovery.py" "$infra/recovery.tar.gz" "$revision"
 fi
+if [[ -n $bucket ]]; then
+    python3 -IB "$infra/dgcloud/environment.py" --bind "$bucket"
+    printf '%s\n' "$bucket" > "$infra/launch-bucket"
+fi
 # The Spot watcher can save the checkout once its original base is recorded.
 printf '%s\n' "$branch" > "$infra/launch-branch"
 printf '%s\n' "$revision" > "$infra/launch-revision"
@@ -94,7 +98,7 @@ else
     python3 -IB "$infra/dgcloud/environment.py"
 fi
 
-if [[ $autosave == 1 ]]; then
+if [[ -n $bucket ]]; then
     user=$(id -un)
     [[ $user =~ ^[a-z_][a-z0-9_-]*$ ]]
     sudo -n tee /etc/systemd/system/dgcloud-autosave.service >/dev/null <<UNIT

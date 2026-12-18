@@ -319,6 +319,27 @@ class GitWorker(WorkerCase):
         )
         self.assertIn("dgcloud restore --list", page)
 
+    def test_private_launch_preserves_committed_bucket(self):
+        from dataclasses import replace
+
+        source = worker.prepare(self.repo, "main", self.root)
+        home, result = self._install(replace(source, bucket="private-bucket"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        repo = home / "projects/demo"
+        self.assertIn("private-bucket", (repo / "viper.toml").read_text())
+        self.assertIn("original-bucket", self.config.read_text())
+        git(repo, "add", "viper.toml")
+        self.assertIn("original-bucket", git(repo, "show", ":viper.toml"))
+        self.assertEqual(git(repo, "status", "--porcelain"), "")
+        with (
+            patch.object(preempt, "ROOT", home / "tools/dgcloud"),
+            patch.object(Path, "home", return_value=home),
+            patch.object(preempt, "backup", return_value="saved") as backup,
+        ):
+            self.assertEqual(preempt.save_here(), "saved")
+            self.assertEqual(backup.call_args.args[2], "private-bucket")
+            self.assertEqual(recovery.state(repo)[2:], (b"", b""))
+
     def test_preemption_and_manual_save_target_the_launch_commit(self):
         self.config.write_text('[viper_cloud]\nprovider="gcs"\nbucket="changed-bucket"')
         git(self.repo, "commit", "-qam", "changed")

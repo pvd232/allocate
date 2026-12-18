@@ -2,7 +2,7 @@
 
 Start a private CPU or GPU worker on Google Cloud from a Git checkout. dgcloud sends the selected commit over SSH, sets up the Python environment and prints a connection command. A time limit bounds each lease.
 
-This is an alpha preview for macOS and Linux. Start with a private development project and a trusted storage bucket. The [release contract](docs/contract.md) describes the remaining acceptance tests.
+This is an alpha preview for macOS and Linux. Start with a private development project and a trusted checkout. The [release contract](docs/contract.md) describes the remaining acceptance tests.
 
 ## Quick start
 
@@ -201,7 +201,18 @@ CPU launches with `--tunnel` use a separate cache with Node.js, Desktop Commande
 
 ## Pick up where you left off
 
-Use `dgcloud init --viper --plan` to preview private storage setup. Run `dgcloud init --viper` to create missing storage and configuration. Existing `viper.toml` settings remain authoritative. Review and commit the file before launching. Run `dgcloud doctor viper` on the worker to check its effective permissions.
+Project launches automatically create or reuse a private recovery bucket for your Google account and selected project. Preview the destination with `dgcloud cpu --plan`. Bare VMs skip storage setup.
+
+A private VIPER destination in the selected project stays in use. If the committed bucket belongs to a different project or returns 403 or 404, dgcloud uses your account’s bucket in the selected project. Only the VM sees the override. A local Git filter keeps the original bucket in commits and recovery patches. Existing objects stay in their original bucket.
+
+| Command | Effect |
+| --- | --- |
+| `dgcloud bucket` | List your managed buckets in the selected project |
+| `dgcloud bucket inspect` | Show your default bucket |
+| `dgcloud bucket create` | Prepare storage ahead of launch |
+| `dgcloud bucket update` | Repair worker access |
+| `dgcloud bucket delete BUCKET_NAME` | Preview deletion of an empty managed bucket |
+| `dgcloud bucket delete BUCKET_NAME --apply` | Delete that empty bucket |
 
 From the same checkout on your laptop, release today's worker and resume on a fresh one tomorrow. Release saves first. Preview a snapshot with `dgcloud save cpu --plan`. To take an extra snapshot while you work, run `dgcloud save cpu` from the laptop or `dgcloud save` on the worker.
 
@@ -218,7 +229,7 @@ dgcloud restore --plan
 dgcloud restore
 ```
 
-With a committed VIPER GCS bucket, the worker runs `dgcloud save` **30 minutes and 5 minutes before lease expiry**, even while your laptop is offline. An earlier failure leaves the second attempt scheduled. Check `dgcloud restore --list` for completed uploads.
+The project worker runs `dgcloud save` **30 minutes and 5 minutes before lease expiry**, even while your laptop is offline. An earlier failure leaves the second attempt scheduled. Check `dgcloud restore --list` for completed uploads.
 
 Recovery keeps unpublished commits on the launch branch, staged and unstaged edits, eligible untracked source files and VIPER pointers. New source files restore as untracked. A skipped file leaves the rest of the save intact. Check `dgcloud save --plan` on the worker for counts. A partial save prevents automatic deletion by `dgcloud release`. Lease expiry still deletes the VM.
 

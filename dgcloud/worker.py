@@ -311,6 +311,7 @@ _MODULES = (
     "__init__",
     "accounts",
     "autosave",
+    "buckets",
     "capacity_advisor",
     "cli",
     "cloud",
@@ -393,7 +394,7 @@ def install(host, archive, source, *, cloud, seed, match, verbose=False, tunnel=
             source.user_name,
             source.user_email,
             match,
-            str(int(bool(source.bucket))),
+            source.bucket or "",
         ]
     command = (
         f'set -eu; test "$(hostname -s)" = {shlex.quote(vm["name"])}; '

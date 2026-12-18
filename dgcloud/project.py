@@ -64,7 +64,7 @@ def project_number(cloud):
         ) from error
 
 
-def bucket(cloud, name):
+def bucket(cloud, name, *, labels=None):
     """Create a missing private VIPER bucket and verify its ownership and policy."""
     if not valid_bucket_name(name):
         raise ValueError("Expected a GCS bucket name in viper.toml")
@@ -79,6 +79,7 @@ def bucket(cloud, name):
                 {
                     "name": name,
                     "location": "US",
+                    **({"labels": labels} if labels else {}),
                     "storageClass": "STANDARD",
                     "iamConfiguration": {
                         "uniformBucketLevelAccess": {"enabled": True},

@@ -126,10 +126,15 @@ class Discovery(WorkerCase):
         """A valid account still needs a private bucket belonging to this project."""
         foreign = self.read_cloud("https://example.invalid/original-bucket")
         foreign["projectNumber"] = "14"
-        self.cloud.call.side_effect = [{"projectNumber": "13"}, foreign]
+        self.cloud.call.side_effect = [
+            foreign,
+            {"projectNumber": "13"},
+            {"projectNumber": "13"},
+            foreign,
+        ]
         with self.assertRaisesRegex(ValueError, "foreign bucket"):
             restore.discover(self.cloud, self.source)
-        self.assertEqual(self.cloud.call.call_count, 2)
+        self.assertEqual(self.cloud.call.call_count, 4)
 
     def test_latest_compatible(self):
         self.save()
@@ -173,7 +178,7 @@ class Discovery(WorkerCase):
         self.pages = [[self.item(1), self.item(1)]]
         with self.assertRaisesRegex(ValueError, "Ambiguous"):
             restore._select(self.cloud, self.source, "latest")
-        with self.assertRaisesRegex(ValueError, "VIPER"):
+        with self.assertRaisesRegex(ValueError, "foreign bucket"):
             restore.discover(self.cloud, replace(self.source, bucket=None))
 
     def test_origin_and_branch(self):

@@ -173,6 +173,8 @@ class ExampleInvocations(unittest.TestCase):
         stub("restore._download", self.restored.recovery)
         stub("recovery.apply", dict(self.saved, changes=1, pointers=2))
         stub("restore.prepare", (self.restored, self.saved))
+        stub("buckets.ensure")
+        stub("buckets.run").side_effect = lambda cloud, args: print("{}")
         stub("worker.package")
         stub("worker.install", [])
         net = {"create": False, "subnet": "default", "nat": "shared"}
@@ -319,8 +321,14 @@ class ExampleInvocations(unittest.TestCase):
                 install = self.effects["worker.install"].call_args
                 self.assertIs(install.kwargs["cloud"], self.cloud)
                 self.assertEqual(install.kwargs["verbose"], "--verbose" in words)
-                self.assertIs(install.args[2], source)
-                self.assertIs(self.effects["worker.package"].call_args.args[1], source)
+                if source:
+                    from dgcloud import buckets
+
+                    source = replace(source, bucket=buckets.default(self.cloud))
+                self.assertEqual(install.args[2], source)
+                self.assertIs(
+                    self.effects["worker.package"].call_args.args[1], install.args[2]
+                )
             prepare = self.effects["worker.prepare"]
             if "--bare" in words:
                 prepare.assert_not_called()
@@ -389,6 +397,13 @@ class ExampleInvocations(unittest.TestCase):
             self.effects["lifecycle.manage"].assert_called_once_with(
                 self.cloud, command, words[1], no_save="--no-save" in words
             )
+        elif command == "bucket":
+            routed = self.effects["buckets.run"]
+            routed.assert_called_once()
+            self.assertEqual(
+                routed.call_args.args[1].action, words[1] if len(words) > 1 else "list"
+            )
+            return
         elif command == "image":
             if words[1:2] in (["build"], ["update"]):
                 self.effects["project.build"].assert_called_once()
@@ -552,7 +567,7 @@ class ExampleInvocations(unittest.TestCase):
             self.effects["pricing.placement"].call_args.args[1].model, "STANDARD"
         )
 
-    def test_cpu_bucket_denial_before_build(self):
+    def test_cpu_bucket_denial_uses_private_storage(self):
         from dgcloud.cloud import ApiError
 
         bucket = "demo-viper-123456789012"
@@ -560,14 +575,16 @@ class ExampleInvocations(unittest.TestCase):
             self.source, bucket=bucket
         )
         self.cloud.call.side_effect = ApiError(403, "storage.buckets.get denied")
-        with (
-            patch.object(sys, "argv", ["dgcloud", "cpu"]),
-            redirect_stderr(io.StringIO()),
-            self.assertRaisesRegex(SystemExit, "HTTP 403.*viper.toml"),
-        ):
-            runpy.run_path(str(CLI), run_name="__main__")
-        self.effects["project.build"].assert_not_called()
-        self.effects["leases.admit"].assert_not_called()
+        from dgcloud import buckets
+
+        selected = buckets.default(self.cloud)
+        self.launch_json("cpu", "--plan")
+        self.effects["buckets.ensure"].assert_not_called()
+        self.launch_json("cpu")
+        self.effects["buckets.ensure"].assert_called_once_with(self.cloud, selected)
+        self.assertEqual(
+            self.effects["worker.package"].call_args.args[1].bucket, selected
+        )
 
     def test_automatic_cpu_cache(self):
         """Build on a miss, refresh placement, and consume the verified image."""

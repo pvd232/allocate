@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from dgcloud import progress, recovery, restore
 from dgcloud.cloud import Cloud
-from dgcloud.environment import viper_bucket
+from dgcloud.environment import valid_bucket_name, viper_bucket
 from dgcloud.metadata import read as metadata
 from dgcloud.metadata import worker_project_number
 from dgcloud.ownership import owner_id
@@ -204,7 +204,10 @@ def save_project(project, *, dry_run=False, spot=False):
     rev = base.read_text().strip()
     if not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", rev):
         raise ValueError("Invalid launch revision")
-    name = viper_bucket(repo, rev)
+    marker = ROOT / "launch-bucket"
+    name = marker.read_text().strip() if marker.is_file() else viper_bucket(repo, rev)
+    if name and not valid_bucket_name(name):
+        raise ValueError("Invalid launch bucket")
     if not name:
         recovery.check_index(repo)
         head = subprocess.check_output(

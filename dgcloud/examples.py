@@ -204,6 +204,21 @@ EXAMPLES = {
             "Delete the VM and discard pending workspace changes",
         ),
     ],
+    "bucket": [("bucket", "List your buckets in this project")],
+    "bucket list": [("bucket list --json", "List managed buckets as JSON")],
+    "bucket inspect": [("bucket inspect --json", "Inspect your default bucket")],
+    "bucket create": [
+        ("bucket create", "Prepare your default bucket"),
+        ("bucket create --plan --json", "Preview creation"),
+    ],
+    "bucket update": [
+        ("bucket update", "Repair worker access"),
+        ("bucket update --plan --json", "Preview the repair"),
+    ],
+    "bucket delete": [
+        ("bucket delete BUCKET_NAME", "Preview deletion"),
+        ("bucket delete BUCKET_NAME --apply --json", "Remove an empty managed bucket"),
+    ],
     "image": [
         ("image", "List managed CPU images"),
         ("image --json", "Get the inventory as JSON"),

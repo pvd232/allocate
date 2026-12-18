@@ -2,6 +2,7 @@
 
 import json
 import re
+import shlex
 import subprocess
 import sys
 import tomllib
@@ -99,7 +100,11 @@ print(json.dumps([platform.python_version(), [(p["Name"], p["Version"]) for p in
 
 def report(repo, revision, *, python):
     """Print the launch destination and optional versions from the project interpreter."""
-    if bucket := viper_bucket(repo, revision):
+    marker = Path(__file__).resolve().parents[1] / "launch-bucket"
+    bucket = (
+        marker.read_text().strip() if marker.is_file() else viper_bucket(repo, revision)
+    )
+    if bucket:
         print(f"VIPER bucket · gs://{bucket}")
     if not python:
         return
@@ -129,7 +134,70 @@ def report(repo, revision, *, python):
         print("Libraries · " + " · ".join(names))
 
 
+def rewrite_bucket(data, original, target):
+    """Change only a matching GCS bucket and validate the resulting TOML."""
+    if not valid_bucket_name(original) or not valid_bucket_name(target):
+        raise ValueError("Invalid recovery bucket")
+    text = data.decode()
+    if original == target or original not in text:
+        return data
+    settings = tomllib.loads(text)
+    if viper_settings(settings)[0] != original:
+        return data
+    updated = re.sub(
+        r"""(?m)^([ \t]*bucket[ \t]*=[ \t]*["'])"""
+        + re.escape(original)
+        + r"""(?=["'])""",
+        lambda m: m[1] + target,
+        text,
+    )
+    settings["viper_cloud"]["bucket"] = target
+    if tomllib.loads(updated) != settings:
+        raise ValueError("Cannot safely override the VIPER bucket")
+    return updated.encode()
+
+
+def bind_bucket(repo, target):
+    """Keep the selected bucket on the VM and the repository value in Git."""
+    path = repo / "viper.toml"
+    if path.is_symlink():
+        raise ValueError("Expected a regular viper.toml")
+    if not path.is_file():
+        return
+    data = path.read_bytes()
+    original = viper_settings(tomllib.loads(data.decode()))[0]
+    if not original or original == target:
+        return
+    updated = rewrite_bucket(data, original, target)
+    for mode, before, after in (
+        ("clean", target, original),
+        ("smudge", original, target),
+    ):
+        cmd = shlex.join(
+            ["python3", "-IB", str(Path(__file__).resolve()), "--filter", before, after]
+        )
+        subprocess.run(
+            ["git", "config", "--local", "filter.dgcloud." + mode, cmd],
+            cwd=repo,
+            check=True,
+        )
+    subprocess.run(
+        ["git", "config", "--local", "filter.dgcloud.required", "true"],
+        cwd=repo,
+        check=True,
+    )
+    with (repo / ".git/info/attributes").open("a") as stream:
+        stream.write("\n/viper.toml filter=dgcloud\n")
+    path.write_bytes(updated)
+
+
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--filter"]:
+        sys.stdout.buffer.write(rewrite_bucket(sys.stdin.buffer.read(), *sys.argv[2:]))
+        sys.exit(0)
+    if sys.argv[1:2] == ["--bind"]:
+        bind_bucket(Path.cwd(), sys.argv[2])
+        sys.exit(0)
     marker = Path(__file__).resolve().parents[1] / "launch-revision"
     revision = marker.read_text().strip() if marker.is_file() else "HEAD"
     report(Path.cwd(), revision, python="--python" in sys.argv)

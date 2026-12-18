@@ -221,6 +221,7 @@ class Acceptance(unittest.TestCase):
             patch.object(
                 onboarding.gcp_setup, "initialize", return_value=[]
             ) as inspect,
+            patch.object(network, "bindings", return_value=[]) as policy,
             patch.object(onboarding.iap, "ready", return_value=True),
             patch.object(network, "ready", return_value=True),
             patch.object(network, "egress", return_value={"create": True}),
@@ -238,6 +239,13 @@ class Acceptance(unittest.TestCase):
             saved = target.stat()
             invoke(*init)
             findings = invoke("doctor")
+            policy.assert_called_once()
+            self.assertTrue(
+                any(
+                    row["name"] == "VM access" and row["detail"].startswith("Worker ·")
+                    for row in findings
+                )
+            )
             self.assertTrue(any("example-lab" in row["detail"] for row in findings))
             self.assertEqual(target.stat().st_mtime_ns, saved.st_mtime_ns)
             self.assertEqual(inspect.call_count, 4)

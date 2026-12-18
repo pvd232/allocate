@@ -262,6 +262,21 @@ def parse_cli(argv):
                 action="store_true",
                 help="Show required setup without making changes",
             )
+            access = p.add_mutually_exclusive_group()
+            access.add_argument(
+                "--owner",
+                dest="access",
+                action="store_const",
+                const="owner",
+                help="Give every VM using this worker account full control of the project, including spending and deleting resources",
+            )
+            access.add_argument(
+                "--worker",
+                dest="access",
+                action="store_const",
+                const="worker",
+                help="Remove the worker account’s direct project Owner grant and keep its other permissions",
+            )
             p.add_argument(
                 "--admin",
                 action="store_true",
@@ -708,6 +723,20 @@ def dispatch(cli, args):
         if args.kind in ("init", "doctor") or isinstance(error, config.ContextError):
             return onboarding.configuration_error(error, getattr(args, "json", False))
         raise ValueError(str(error)) from error
+    # An unattended role change must never take its recipient from a checkout.
+    if args.kind == "init" and args.access and repo is not None:
+        trusted = config.resolve(gcp_project=args.gcp_project)
+        if (trusted.project, trusted.account, trusted.service_account) != (
+            settings.project,
+            settings.account,
+            settings.service_account,
+        ):
+            return onboarding.configuration_error(
+                config.ContextError(
+                    "Choose the worker and project outside this checkout before changing access."
+                ),
+                args.json,
+            )
     with accounts.credentials(settings):
         return _run_configured(cli, args, settings, repo, launching)
 

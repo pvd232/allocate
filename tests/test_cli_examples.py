@@ -61,6 +61,8 @@ class ExampleInvocations(unittest.TestCase):
         self.cloud.settings = self.settings
         self.cloud.workflow = "test-workflow"
         self.cloud.wait.return_value = {}
+        stub("gcp_setup.worker_is_owner", False)
+        stub("gcp_setup.set_worker_owner")
         stub("accounts.run")
         stub("config.resolve", self.settings)
         stub("onboarding.repository", REPO)
@@ -228,7 +230,12 @@ class ExampleInvocations(unittest.TestCase):
             self.client.assert_not_called()
             self.effects["config.resolve"].assert_not_called()
             return
-        self.effects["config.resolve"].assert_called_once_with(
+        if command == "init" and ("--owner" in words or "--worker" in words):
+            self.assertEqual(self.effects["config.resolve"].call_count, 2)
+            self.effects["config.resolve"].assert_called_with(gcp_project=None)
+        else:
+            self.assertEqual(self.effects["config.resolve"].call_count, 1)
+        self.effects["config.resolve"].assert_any_call(
             gcp_project=words[words.index("--gcp-project") + 1]
             if "--gcp-project" in words
             else None,
@@ -247,6 +254,18 @@ class ExampleInvocations(unittest.TestCase):
                 self.assertEqual(
                     getattr(args, name, False), "--" + name.replace("_", "-") in words
                 )
+            if command == "init":
+                mode = next(
+                    (flag[2:] for flag in words if flag in ("--owner", "--worker")),
+                    None,
+                )
+                self.assertEqual(args.access, mode)
+                if mode == "owner" and "--plan" not in words:
+                    self.effects["gcp_setup.set_worker_owner"].assert_called_once_with(
+                        self.cloud, True
+                    )
+                else:
+                    self.effects["gcp_setup.set_worker_owner"].assert_not_called()
             if command == "doctor":
                 self.assertEqual(
                     args.section,
@@ -850,9 +869,7 @@ class ExampleInvocations(unittest.TestCase):
             for targets in ([], ["gpu"]):
                 with (
                     self.subTest(command=command, targets=targets),
-                    patch.object(
-                        sys, "argv", ["dgcloud", command, *targets, "--json"]
-                    ),
+                    patch.object(sys, "argv", ["dgcloud", command, *targets, "--json"]),
                     redirect_stdout(io.StringIO()) as out,
                     redirect_stderr(io.StringIO()),
                 ):

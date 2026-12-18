@@ -58,6 +58,7 @@ dgcloud init
 | Account name | Press Enter for `personal` or type a short name. |
 | Google sign-in | Choose the email with project access and finish sign-in in your browser. |
 | A list of projects | Enter the list number or **project ID**. dgcloud selects a single available project automatically. |
+| Allow your VMs to create and manage other VMs? | Press Enter for Worker. Choose Yes for full project control, including spending, deleting resources and managing access. This affects every VM sharing the worker account. |
 | A project and account | Check both. If both are correct and no check shows `×`, continue to step 3. |
 | `×` next to a check | Open the matching section below. Keep any `--gcp-project` flag in the suggested fix. Retry `dgcloud init`. |
 

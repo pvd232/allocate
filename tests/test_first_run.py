@@ -42,6 +42,9 @@ class FirstRun(unittest.TestCase):
                 },
             )
         )
+        self.enterContext(
+            patch.object(gcp_setup, "worker_is_owner", return_value=False)
+        )
         self.setup = self.enterContext(
             patch.object(
                 gcp_setup,

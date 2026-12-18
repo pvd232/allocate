@@ -121,6 +121,40 @@ def _planning(cloud, project_url):
     return "ok", f"CPU and GPU planning reads verified for {cloud.account}"
 
 
+def worker_is_owner(cloud):
+    """Check only the direct, unconditional project grant this CLI manages."""
+    member = "serviceAccount:" + cloud.service_account
+    return any(
+        binding.get("role") == "roles/owner"
+        and "condition" not in binding
+        and member in binding.get("members", ())
+        for binding in network.bindings(cloud)
+    )
+
+
+def set_worker_owner(cloud, enable):
+    """Change one binding. Preserve conditional grants and all other members."""
+
+    def plan(client):
+        if worker_is_owner(client) == enable:
+            return []
+        return [
+            (
+                "projects",
+                "add-iam-policy-binding" if enable else "remove-iam-policy-binding",
+                client.project,
+                "--member=serviceAccount:" + client.service_account,
+                "--role=roles/owner",
+                "--condition=None",
+            )
+        ]
+
+    if network.apply_setup(cloud, plan) and worker_is_owner(cloud) != enable:
+        raise RuntimeError(
+            "Google has not confirmed the access change. Run dgcloud doctor gcp."
+        )
+
+
 def initialize(cloud, *, apply=False):
     """Inspect project prerequisites and apply administrator changes after validation."""
     results = []

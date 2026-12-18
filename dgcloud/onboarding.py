@@ -238,6 +238,56 @@ def configuration_error(error, as_json):
     )
 
 
+def _worker_access(cloud, requested=None, *, prompt=False, preview=False):
+    """No flag and no affirmative answer always preserve an existing grant."""
+    name = "VM access"
+    try:
+        owner = gcp_setup.worker_is_owner(cloud)
+    except ERRORS as exc:
+        if requested:
+            if preview:
+                return [
+                    _finding(
+                        name,
+                        f"Would request {requested} access for {cloud.service_account}. Current access unknown.",
+                        "warning",
+                    )
+                ]
+            raise
+        return [_finding(name, f"Unknown · {exc}", "warning")]
+
+    if prompt and not owner and not requested:
+        with progress.pause():
+            print(
+                f"\nProject {cloud.project} · {cloud.service_account}\n"
+                "Allow your VMs to create and manage other VMs?\n\n"
+                "  Yes — Run dgcloud from inside any VM, just like on your computer.\n"
+                "        Grants full project access, including deleting resources and spending money.\n"
+                "  No  — Keep the current worker permissions.\n\n"
+                "This affects every current and future VM using this account."
+            )
+            if input("Choose [y/N]: ").strip().lower() in ("y", "yes"):
+                requested = "owner"
+
+    if requested and owner != (requested == "owner"):
+        if preview:
+            verb = "Grant" if requested == "owner" else "Remove"
+            return [
+                _finding(
+                    name,
+                    f"Would {verb.lower()} project Owner access · {cloud.service_account}",
+                )
+            ]
+        gcp_setup.set_worker_owner(cloud, requested == "owner")
+        owner = requested == "owner"
+    detail = (
+        "Owner · Full project control, including spending and deleting resources"
+        if owner
+        else "Worker · No direct project Owner grant"
+    )
+    return [_finding(name, f"{detail} · {cloud.service_account}")]
+
+
 def run(args, settings, repo):
     """Run requested checks. Only init can change settings or install infrastructure."""
     initialize = args.kind == "init"
@@ -324,7 +374,8 @@ def run(args, settings, repo):
         rows.append(_finding("Google Cloud", str(exc), "error", "gcloud auth login"))
         return _emit(rows, args.json)
 
-    admin = apply and args.admin
+    mode = getattr(args, "access", None)
+    admin = apply and (args.admin or bool(mode))
     if admin and cloud.account == cloud.service_account:
         rows.append(
             _finding(
@@ -336,6 +387,16 @@ def run(args, settings, repo):
         )
         return _emit(rows, args.json)
 
+    # Revocation must still work if a required API, network or quota check fails.
+    if mode == "worker" and not check(
+        "VM access",
+        "Check project access with dgcloud doctor gcp.",
+        _worker_access,
+        cloud,
+        mode,
+        preview=args.plan,
+    ):
+        return _emit(rows, args.json)
     if interactive and settings.profile:
         print(f"Preparing {cloud.project} with {cloud.account}…", flush=True)
     ready = True
@@ -348,7 +409,27 @@ def run(args, settings, repo):
             apply=admin,
         )
     if section in (None, "network"):
-        check("Network", "dgcloud doctor network", _network, cloud, admin and ready)
+        network_ready = check(
+            "Network", "dgcloud doctor network", _network, cloud, admin and ready
+        )
+        ready = ready and network_ready
+    if section in (None, "gcp") and mode != "worker":
+        if not initialize or (mode and args.plan) or (admin and ready):
+            check(
+                "VM access",
+                "Check project access with dgcloud doctor gcp.",
+                _worker_access,
+                cloud,
+                mode,
+                prompt=interactive and admin,
+                preview=not apply,
+            )
+        elif mode == "owner":
+            rows.append(
+                _finding(
+                    "VM access", "Setup incomplete. Owner access unchanged.", "error"
+                )
+            )
     if repo and section in (None, "viper"):
         if initialize and args.viper:
             check(

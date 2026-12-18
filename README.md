@@ -96,6 +96,21 @@ With no GitHub match or no signed-in GitHub CLI, dgcloud looks for a local check
 
 Interactive `dgcloud init` handles Google sign-in, quota selection, required APIs, service accounts and network setup. It creates no VM. If your organization restricts setup, a project owner can run the same command. Use `dgcloud init --plan` for inspection only.
 
+### Let a VM launch other VMs
+
+During interactive setup, choose **Yes** to let VMs manage the project. Press Enter to keep the current permissions. For a new project the default is Worker. Repeating setup preserves an existing Owner grant.
+
+| Command | Effect on the selected project |
+| --- | --- |
+| `dgcloud init --owner --plan` | Preview the change without granting access |
+| `dgcloud init --owner` | Grant project Owner to the worker service account |
+| `dgcloud init --worker` | Remove that direct Owner grant |
+| `dgcloud doctor gcp` | Check the direct grant and show the worker account |
+
+Run these commands on the launching computer. You can change an existing project without rebuilding its workers. Every current and future VM using that account can use the grant after Google propagates it. In Owner mode, programs on those VMs can spend money, delete resources and change who controls the project. Use it only with trusted workloads.
+
+Worker mode preserves other permissions, including inherited grants. It cannot undo changes made while Owner was enabled. Project policies and quotas still apply. A running VM keeps its installed CLI version.
+
 ### Accounts and projects
 
 | Command | Result |

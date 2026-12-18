@@ -25,6 +25,9 @@ EXAMPLES = {
     ],
     "init": [
         ("init", "Sign in and prepare your project"),
+        ("init --owner", "Let workers launch VMs and manage the whole project"),
+        ("init --worker", "Remove the worker’s project Owner grant"),
+        ("init --owner --plan", "Preview the change without granting access"),
         ("init --plan", "Preview the proposed changes"),
         ("init --gcp-project research-lab", "Choose a Google Cloud project"),
         ("init --admin --plan", "Preview shared infrastructure"),

@@ -309,6 +309,7 @@ class Acceptance(unittest.TestCase):
         source = worker.prepare(self.repo, "main", self.root)
         self.assertTrue(source.dirty)
         self.assertEqual(source.bucket, "demo-artifacts")
+        (self.root / "launch-project").write_text("demo")
         marker = self.root / "launch-revision"
         with (
             patch.object(preempt, "ROOT", self.root),

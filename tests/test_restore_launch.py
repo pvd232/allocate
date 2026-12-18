@@ -46,7 +46,7 @@ class RestoreLaunch(WorkerCase):
         pointer = Path(".viper/pointers/versions") / ("f" * 64 + ".sha256")
         (self.repo / pointer).parent.mkdir(parents=True)
         (self.repo / pointer).write_text("e" * 64 + "\n")
-        archive = recovery.snapshot(self.repo, source.revision, self.root)
+        archive, _ = recovery.snapshot(self.repo, source.revision, self.root)
         home, result = self._install(
             replace(source, recovery=archive, manifests=UPDATED)
         )

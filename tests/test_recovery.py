@@ -51,7 +51,21 @@ class Recovery(unittest.TestCase):
         git(self.root, "clone", "-q", self.source, self.dest)
 
     def save(self):
-        return recovery.snapshot(self.source, self.base, self.root)
+        archive, _ = recovery.snapshot(self.source, self.base, self.root)
+        return archive
+
+    def test_snapshot_metadata_round_trip(self):
+        for with_source in (False, True):
+            with self.subTest(with_source=with_source):
+                if with_source:
+                    (self.source / "new.py").write_text("result = 1")
+                archive, info = recovery.snapshot(self.source, self.base, self.root)
+                with tarfile.open(archive) as payload:
+                    self.assertEqual(
+                        info, json.load(payload.extractfile("revision.json"))
+                    )
+                self.assertEqual(info.get("untracked", 0), int(with_source))
+                self.assertFalse((self.root / "revision.json").exists())
 
     def edits(self):
         (self.source / "model").write_text("committed\n")
@@ -71,7 +85,7 @@ class Recovery(unittest.TestCase):
         pointers = recovery.pointers(self.source)
         (self.source / "model").write_text("during save")
         (self.source / self.pointer).unlink()
-        archive = recovery.snapshot(
+        archive, _ = recovery.snapshot(
             self.source, self.base, self.root, captured=(edits, pointers)
         )
         recovery.apply(self.dest, archive, self.base)
@@ -147,7 +161,7 @@ class Recovery(unittest.TestCase):
                     )
                 branch, head, staged, _ = recovery.state(self.source)
                 captured = (branch, head, staged, b""), recovery.pointers(self.source)
-                archive = recovery.snapshot(
+                archive, _ = recovery.snapshot(
                     self.source, self.base, self.root, captured=captured
                 )
                 with self.assertRaisesRegex(ValueError, "case-sensitive"):

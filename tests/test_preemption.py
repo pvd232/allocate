@@ -4,10 +4,12 @@ import base64
 import hashlib
 import io
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
+from threading import Event
 from unittest.mock import patch
 
-from dgcloud import preempt, recovery
+from dgcloud import preempt, recovery, restore
 from tests.test_worker import WorkerCase, git
 
 
@@ -38,6 +40,146 @@ class Preemption(WorkerCase):
             return subprocess.CompletedProcess(args, 0)
 
         return upload
+
+    def autosave_fixture(self):
+        client = self._recovery_client()
+        self.marker = self.root / "last-checkpoint"
+        self.archive = self.root / "saved.tar.gz"
+        self.source = self.repo / "file"
+        self.source.write_text("first")
+        self.messages = []
+        self.enterContext(
+            patch.object(preempt, "notify", side_effect=self.messages.append)
+        )
+        self.commands = self.enterContext(
+            patch.object(
+                preempt.subprocess,
+                "run",
+                side_effect=self.upload_to(self.archive, client),
+            )
+        )
+        self.publish = self.enterContext(
+            patch.object(preempt, "publications", return_value="")
+        )
+
+    def test_delayed_publication(self):
+        self.autosave_fixture()
+        (self.root / "watch-saves").touch()
+        # Observe the coordinator precisely when it starts waiting for VIPER.
+        waiting, release = Event(), Event()
+
+        def delay(*args, **kwargs):
+            self.assertTrue(release.wait(15))
+            return ""
+
+        self.publish.side_effect = delay
+
+        def stage(message):
+            if message == "Checking VIPER publications":
+                waiting.set()
+
+        with (
+            patch.object(preempt.progress, "stage", side_effect=stage),
+            ThreadPoolExecutor() as pool,
+        ):
+            save = pool.submit(preempt.save_here, automatic=True)
+            try:
+                self.assertTrue(waiting.wait(5))
+                self.assertTrue(self.archive.exists())
+                self.assertFalse(self.marker.exists())
+                self.assertEqual(self.messages, [])
+            finally:
+                release.set()
+            save.result(timeout=5)
+        self.assertIn(
+            restore.recovery_id(self.marker.read_text().splitlines()[1]),
+            self.messages[0],
+        )
+
+    def test_failed_publication(self):
+        self.autosave_fixture()
+        preempt.save_here(automatic=True)
+        previous = self.marker.read_bytes()
+        self.source.write_text("second")
+        self.publish.side_effect = RuntimeError("pending")
+        with redirect_stderr(io.StringIO()):
+            result = preempt.save_here(automatic=True, emergency=True)
+        self.assertIn("incomplete", result)
+        self.assertEqual(self.marker.read_bytes(), previous)
+        self.assertFalse(any("Autosave verified" in msg for msg in self.messages))
+        self.assertIn("Save ID:", self.messages[-1])
+        git(self.repo, "restore", "file")
+        recovery.apply(self.repo, self.archive, self.revision)
+        self.assertEqual(self.source.read_text(), "second")
+
+    def test_five_skipped_files(self):
+        self.autosave_fixture()
+        for index in range(5):
+            (self.repo / f"private{index}.py").write_bytes(b"\0binary")
+        result = preempt.save_here(automatic=True)
+        self.assertIn("5 untracked files skipped", result)
+        self.assertTrue(result.startswith("partial"))
+        self.assertFalse(self.marker.exists())
+
+    def test_unchanged_archive_checks_publications(self):
+        self.autosave_fixture()
+        preempt.save_here(automatic=True)
+        self.commands.reset_mock()
+        self.publish.reset_mock()
+        result = preempt.save_here(automatic=True)
+        self.assertIn("unchanged", result)
+        self.publish.assert_called_once()
+        self.assertFalse(
+            any(c.args[0][0] == "gcloud" for c in self.commands.call_args_list)
+        )
+
+    def test_emergency_during_periodic_publication(self):
+        self.autosave_fixture()
+        periodic, emergency = Event(), Event()
+        started, waiting, reported = Event(), Event(), Event()
+
+        def delay(*args, **kwargs):
+            gate = emergency if started.is_set() else periodic
+            started.set()
+            self.assertTrue(gate.wait(20))
+            return ""
+
+        self.publish.side_effect = delay
+
+        def stage(message):
+            if message == "Checking VIPER publications":
+                waiting.set()
+
+        def report(message):
+            self.messages.append(message)
+            if "Save ID:" in message:
+                reported.set()
+
+        with (
+            patch.object(preempt.progress, "stage", side_effect=stage),
+            patch.object(preempt, "notify", side_effect=report),
+            ThreadPoolExecutor() as pool,
+        ):
+            first = pool.submit(preempt.save_here, automatic=True)
+            try:
+                self.assertTrue(waiting.wait(5))
+                self.assertTrue(started.wait(5))
+                self.source.write_text("emergency")
+                second = pool.submit(preempt.rescue, "demo")
+                self.assertTrue(reported.wait(5))
+                self.assertIn("pending", self.messages[0])
+                self.assertFalse(self.marker.exists())
+                emergency.set()
+                second.result(timeout=5)
+                latest = self.marker.read_bytes()
+                ident = restore.recovery_id(latest.decode().splitlines()[1])
+                self.assertIn(ident, self.messages[0])
+                self.assertFalse(first.done())
+            finally:
+                emergency.set()
+                periodic.set()
+            first.result(timeout=5)
+        self.assertEqual(self.marker.read_bytes(), latest)
 
     def test_spot_saves_tracked_work(self):
         """Keep a usable archive even when shutdown interrupts artifact publishing."""

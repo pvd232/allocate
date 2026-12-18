@@ -191,7 +191,92 @@ def bind_bucket(repo, target):
     path.write_bytes(updated)
 
 
+def artifact_command(repo, revision, bucket):
+    """Resolve the fetch before changing a local checkout."""
+    configured, prefix, destination = viper_settings(
+        _manifest(repo, revision, "viper.toml")
+    )
+    if not configured or destination == "local":
+        return
+    if not valid_bucket_name(bucket):
+        raise ValueError("Missing VIPER recovery bucket")
+    python = repo / ".venv/bin/python"
+    if not python.is_file():
+        raise RuntimeError("VIPER recovery requires the project's .venv/bin/python")
+    owner, workspace = destination.removeprefix("viper://").split("/")
+    return [
+        python,
+        "-IBu",
+        str(Path(__file__).resolve()),
+        "--import-copies",
+        bucket,
+        prefix,
+        owner,
+        workspace,
+    ]
+
+
+def fetch_artifacts(repo, command):
+    """Run VIPER after Git replay and keep local JSON output clean."""
+    if not command:
+        return
+    result = subprocess.run(command, cwd=repo, stdout=sys.stderr, check=False)
+    if result.returncode:
+        raise RuntimeError("Git restored, but VIPER artifact recovery failed")
+
+
+def import_copies(bucket, prefix, owner, workspace):
+    """Import verified snapshot copies through the project's installed VIPER."""
+    from viper.cloud import (
+        GcsRepository,
+        PublicationTarget,
+        SnapshotCopy,
+        ViperCloud,
+        ViperCloudDestination,
+    )
+    from viper.serialization import document_digest
+    from viper.storage import import_publication_copies
+
+    root = Path.cwd()
+    destination = ViperCloudDestination(owner=owner, workspace=workspace)
+    target = PublicationTarget(
+        repository=GcsRepository(bucket=bucket, prefix=prefix), destination=destination
+    )
+    cloud = ViperCloud.for_target(root, target)
+    pointers = {
+        path.stem: path
+        for path in (root / ".viper/pointers/versions").glob("*.sha256")
+        if re.fullmatch("[0-9a-f]{64}", path.stem) and path.resolve() == path
+    }
+    count = 0
+    print(f"Fetching VIPER artifacts · {owner}/{workspace}")
+    for key in cloud.provider.iter_discovery(destination, "snapshots"):
+        if not re.fullmatch(r"snapshots/[0-9a-f]{64}/copies/[0-9a-f]{64}\.json", key):
+            continue
+        raw = cloud.provider.read_discovery(destination, key)
+        if raw is None:
+            raise RuntimeError("VIPER snapshot record disappeared during recovery")
+        copy = SnapshotCopy.model_validate_json(raw)
+        digest = document_digest(copy)
+        if key != f"snapshots/{document_digest(copy.source)}/copies/{digest}.json":
+            raise ValueError("VIPER snapshot record failed digest verification")
+        pointer = pointers.pop(digest, None)
+        if pointer and not cloud.matches_copy_version(copy, pointer.read_text().strip()):
+            raise ValueError(f"VIPER snapshot differs from restored pointer {digest}")
+        import_publication_copies([copy], root=root, targets=(target,))
+        count += 1
+    print(f"VIPER · {count} snapshots restored")
+    if pointers:
+        print(f"Warning: {len(pointers)} VIPER pointers unavailable in this workspace")
+
+
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--import-copies"]:
+        import_copies(*sys.argv[2:])
+        sys.exit(0)
+    if sys.argv[1:2] == ["--fetch"]:
+        fetch_artifacts(Path.cwd(), artifact_command(Path.cwd(), *sys.argv[2:]))
+        sys.exit(0)
     if sys.argv[1:2] == ["--filter"]:
         sys.stdout.buffer.write(rewrite_bucket(sys.stdin.buffer.read(), *sys.argv[2:]))
         sys.exit(0)

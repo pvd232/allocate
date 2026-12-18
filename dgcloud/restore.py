@@ -11,7 +11,7 @@ from dataclasses import replace
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
-from . import buckets, ownership, project, recovery
+from . import buckets, environment, ownership, project, recovery
 
 _ID = r"[0-9a-f]{32}"
 _REVISION = r"[0-9a-f]{40}(?:[0-9a-f]{24})?"
@@ -250,7 +250,14 @@ def run(cloud, repo, args):
             return
         row = _select(cloud, source, args.selector)
         archive = _download(cloud, row, directory)
+        fetch = None
+        if not args.plan:
+            fetch = environment.artifact_command(
+                repo, source.revision, urlsplit(row["uri"]).netloc
+            )
         info = recovery.apply(repo, archive, source.revision, dry_run=args.plan)
+        if fetch:
+            environment.fetch_artifacts(repo, fetch)
         if args.json:
             print(
                 json.dumps(

@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -102,6 +103,50 @@ def previous_save(cloud, bucket, scope, vm, signature):
     return None
 
 
+@dataclass(frozen=True, slots=True)
+class PendingCheckpoint:
+    message: str
+    key: str
+    signature: str
+    checksum: str
+    complete: bool
+
+    @property
+    def ident(self):
+        return restore.recovery_id(self.key)
+
+
+def record_checkpoint(checkpoint):
+    """Publish the marker only if a newer archive hasn't already completed."""
+    root = launch_root()
+    marker = root / "last-checkpoint"
+    with (root / "checkpoint.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            _, prior, _ = marker.read_text().splitlines()
+        except (FileNotFoundError, ValueError):
+            pass
+        else:
+            # Object names begin with the 19-digit capture time, across branches.
+            previous = Path(prior).name.partition("-")[0]
+            if (
+                previous.isdecimal()
+                and len(previous) == 19
+                and previous > Path(checkpoint.key).name[:19]
+            ):
+                return False
+
+        with tempfile.NamedTemporaryFile(dir=root, mode="w", delete=False) as temp:
+            temp.write(
+                f"{checkpoint.signature}\n{checkpoint.key}\n{checkpoint.checksum}\n"
+            )
+        try:
+            os.replace(temp.name, marker)
+        finally:
+            Path(temp.name).unlink(missing_ok=True)
+    return True
+
+
 def backup(
     repo,
     revision,
@@ -111,7 +156,6 @@ def backup(
     captured=None,
     sources=None,
     automatic=False,
-    emergency=False,
 ):
     """Verify the attached identity and bucket before creating an immutable archive."""
     cloud = Cloud()
@@ -143,17 +187,22 @@ def backup(
         signature = fingerprint(captured, sources)
         if captured[0][0] != branch:
             raise ValueError("Branch changed during checkpoint")
-        if prior := previous_save(
-            cloud, bucket, restore.prefix(owner, repository, revision), vm, signature
+        if sources[1] == 0 and (
+            prior := previous_save(
+                cloud,
+                bucket,
+                restore.prefix(owner, repository, revision),
+                vm,
+                signature,
+            )
         ):
             return f"unchanged · Save ID: {prior}"
     with tempfile.TemporaryDirectory(dir=Path.home()) as tmp:
         directory = Path(tmp)
         progress.stage("Collecting Git changes and VIPER pointers")
-        archive = recovery.snapshot(
+        archive, info = recovery.snapshot(
             repo, revision, directory, captured=captured, sources=sources
         )
-        info = json.loads((directory / "revision.json").read_text())
         if info["branch"] != branch:
             raise ValueError("Switch back to the launch branch before saving.")
         counts = restore.counts(info)
@@ -204,19 +253,17 @@ def backup(
         ):
             raise RuntimeError(f"Could not verify {target}")
     ident = restore.recovery_id(key)
-    if automatic:
-        if info.get("untracked", 0) == len(sources[0]) and sources[1] is not None:
-            with contextlib.suppress(OSError):
-                with tempfile.NamedTemporaryFile(
-                    dir=launch_root(), mode="w", delete=False
-                ) as temp:
-                    temp.write(f"{signature}\n{key}\n{obj['md5Hash']}\n")
-                os.replace(temp.name, launch_root() / "last-checkpoint")
-        status = "Partial autosave" if info.get("skipped", 0) != 0 else "Autosave"
-        if emergency or (launch_root() / "watch-saves").is_file():
-            notify(f"{status} verified. Save ID: {ident} (current branch only).")
     result = f"saved · {ident} · {counts} · gs://{bucket}"
-    return f"partial · {result}" if info.get("skipped", 0) != 0 else result
+    complete = info.get("skipped", 0) == 0
+    if automatic:
+        complete = (
+            complete and sources[1] == 0 and info.get("untracked", 0) == len(sources[0])
+        )
+    if not complete:
+        result = f"partial · {result}"
+    if automatic:
+        return PendingCheckpoint(result, key, signature, obj["md5Hash"], complete)
+    return result
 
 
 def recovery_inputs(repo):
@@ -346,29 +393,57 @@ def save_project(project, *, dry_run=False, automatic=False, emergency=False):
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         uploads = pool.submit(publications, repo, dry_run=dry_run)
         with contextlib.ExitStack() as stack:
-            if automatic:
+            if automatic and not dry_run:
                 lock = stack.enter_context(
                     (launch_root() / "checkpoint.lock").open("a")
                 )
                 fcntl.flock(lock, fcntl.LOCK_EX)
-            saved = backup(
+            outcome = backup(
                 repo,
                 rev,
                 name,
                 dry_run=dry_run,
                 automatic=automatic,
-                emergency=emergency,
                 captured=before[0] if before else None,
                 sources=before[2] if before else None,
             )
+        # Never hold the archive lock while waiting for VIPER. A Spot rescue
+        # can capture another edit while a periodic publication is stalled.
+        checkpoint = outcome if isinstance(outcome, PendingCheckpoint) else None
+        saved = checkpoint.message if checkpoint else outcome
+        announce = (
+            automatic
+            and not dry_run
+            and (emergency or (launch_root() / "watch-saves").is_file())
+        )
+        archive = f"Save ID: {checkpoint.ident}" if checkpoint else saved
+        if emergency and not dry_run and not uploads.done():
+            notify(f"{archive} · VIPER publication check pending")
         try:
             progress.stage("Checking VIPER publications")
             result = uploads.result()
         except (RuntimeError, OSError, subprocess.SubprocessError) as error:
             if automatic:
                 print(f"VIPER publication check failed. {error}", file=sys.stderr)
-                return saved
+                if announce:
+                    notify(f"{archive} · VIPER publication incomplete")
+                return f"{saved} · VIPER publication incomplete"
             raise RuntimeError(f"{saved} · {error}") from error
+
+        if checkpoint:
+            if checkpoint.complete:
+                try:
+                    if not record_checkpoint(checkpoint):
+                        return f"{saved} · superseded by a newer checkpoint"
+                except OSError as error:
+                    print(f"Checkpoint marker update failed. {error}", file=sys.stderr)
+            if announce:
+                status = (
+                    "Autosave verified" if checkpoint.complete else "Partial autosave"
+                )
+                notify(f"{status}. {archive} (current branch only).")
+        elif emergency and saved.startswith("unchanged"):
+            notify(saved)
     if not dry_run and before is not None:
         after = recovery_inputs(repo)
         if after[:2] != before[:2]:
@@ -431,9 +506,7 @@ def rescue(project):
                     )
                 print("Preemption cleanup failed:", error, file=sys.stderr)
             elif isinstance(task.result(), str):
-                if task is checkpoint and task.result().startswith(
-                    ("unchanged", "skipped")
-                ):
+                if task is checkpoint and task.result().startswith("skipped"):
                     notify(task.result())
                 else:
                     print(task.result())

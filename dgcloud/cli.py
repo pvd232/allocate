@@ -190,10 +190,22 @@ def show_plan(report, *, github=None):
 
 def parse_cli(argv):
     """Parse actions and expand help before loading any configured accounts."""
+    if argv[:1] in (["--worker"], ["--owner"]):
+        access = argparse.ArgumentParser(prog="dgcloud", allow_abbrev=False)
+        mode = access.add_mutually_exclusive_group(required=True)
+        for name in ("owner", "worker"):
+            mode.add_argument(
+                "--" + name, dest="access", action="store_const", const=name
+            )
+        access.add_argument("--plan", action="store_true")
+        access.add_argument("--json", action="store_true")
+        access.add_argument("--gcp-project")
+        access.set_defaults(kind="access", bare=True)
+        return access, access.parse_args(argv)
     cli = DgcloudParser(
         prog="dgcloud",
         usage="%(prog)s COMMAND [ARGS] [OPTIONS]",
-        description="Launch and manage CPU and GPU workers on Google Cloud.",
+        description="Launch and manage CPU and GPU workers on Google Cloud.\nUse dgcloud --owner or dgcloud --worker to change project access.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         allow_abbrev=False,
         add_help=False,
@@ -401,13 +413,12 @@ def parse_cli(argv):
             (
                 "spot",
                 "SPOT",
-                "Use interruptible Spot capacity"
-                + (" (default)" if kind == "gpu" else ""),
+                "Use interruptible Spot capacity (default)",
             ),
             (
                 "standard",
                 "STANDARD",
-                "Use standard capacity" + (" (default)" if kind == "cpu" else ""),
+                "Use standard capacity",
             ),
             ("flex", "FLEX_START", "Request Flex-start scheduling"),
         ]:
@@ -768,6 +779,8 @@ def dispatch(cli, args):
 
 
 def _run_configured(cli, args, settings, repo, launching):
+    if args.kind == "access":
+        return onboarding.change_access(args, settings)
     if args.kind in ("init", "doctor"):
         return onboarding.run(args, settings, repo)
     if launching:
@@ -785,9 +798,7 @@ def _run_configured(cli, args, settings, repo, launching):
                 args.duration = duration(limit)
             except argparse.ArgumentTypeError as exc:
                 cli.error(str(exc))
-        args.model = args.model or (
-            "SPOT" if options.get("spot", args.kind == "gpu") else "STANDARD"
-        )
+        args.model = args.model or ("SPOT" if options.get("spot", True) else "STANDARD")
         if args.model == "SPOT" and args.duration < 3600:
             cli.error("Spot leases require a duration of at least 1h")
         args.nat = args.nat or settings.nat
@@ -881,6 +892,8 @@ def launch(args, cloud, directory):
             "Checking project and image" if args.project else "Checking the VM image"
         )
         source, image, revision, selection, saved = ready.result()
+    if source and source.bucket and not saved:
+        project.check_recovery_bucket(cloud, source.bucket)
     label = worker.tunnel_label(args.tunnel) if args.tunnel else None
     if label and not args.plan:
         worker.check_tunnel(cloud, label)

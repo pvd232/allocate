@@ -48,7 +48,7 @@ New launches pick up the setting automatically. For a running worker, refresh it
 
 ## How dgcloud chooses a zone
 
-Use `dgcloud spot cpu` or `dgcloud spot gpu` to compare Spot and Standard prices. Preview the launch order with `dgcloud cpu --spot --plan` or `dgcloud gpu --standard --duration 8h --plan`. CPUs default to US regions and GPUs to East Asia. Set `gcp.regions` to change the search area. A single-region launch or preview skips the price lookup. Use `dgcloud spot gpu --region asia-east1` to check both rates for one region.
+Use `dgcloud spot cpu` or `dgcloud spot gpu` to compare Spot and Standard prices. Preview the launch order with `dgcloud cpu --spot --plan` or `dgcloud gpu --standard --duration 8h --plan`. CPU and GPU workers default to interruptible Spot capacity. Use `--standard` for uninterrupted scheduling or leases under one hour. CPUs default to US regions and GPUs to East Asia. Set `gcp.regions` to change the search area. A single-region launch or preview skips the price lookup. Use `dgcloud spot gpu --region asia-east1` to check both rates for one region.
 
 The CLI checks quotas, machine availability and networking. Spot requires at least an hour of forecast availability. Previews and launches rank eligible zones by hourly compute price. Capacity advice breaks ties. Zones with missing prices follow priced zones. If the catalog is unavailable, dgcloud keeps the eligible zones in advisor order within each latency group.
 
@@ -102,9 +102,9 @@ During interactive setup, choose **Yes** to let VMs manage the project. Press En
 
 | Command | Effect on the selected project |
 | --- | --- |
-| `dgcloud init --owner --plan` | Preview the change without granting access |
-| `dgcloud init --owner` | Grant project Owner to the worker service account |
-| `dgcloud init --worker` | Remove that direct Owner grant |
+| `dgcloud --owner --plan` | Preview the change without granting access |
+| `dgcloud --owner` | Grant project Owner to the worker service account |
+| `dgcloud --worker` | Remove that direct Owner grant |
 | `dgcloud doctor gcp` | Check the direct grant and show the worker account |
 
 Run these commands on the launching computer. You can change an existing project without rebuilding its workers. Every current and future VM using that account can use the grant after Google propagates it. In Owner mode, programs on those VMs can spend money, delete resources and change who controls the project. Use it only with trusted workloads.

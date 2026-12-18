@@ -518,6 +518,57 @@ class ExampleInvocations(unittest.TestCase):
                     self.assertIs(call.kwargs["bundle"], not preview)
                     self.assertEqual(admit.call_count, int(not preview))
 
+    def test_direct_worker_access_skips_setup(self):
+        change = self.effects["gcp_setup.set_worker_owner"]
+        for flag, owner in (("--worker", False), ("--owner", True)):
+            self.effects["gcp_setup.worker_is_owner"].return_value = not owner
+            self.launch_json(flag, "--plan")
+            change.assert_not_called()
+            with (
+                patch.object(sys, "argv", ["dgcloud", flag]),
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(io.StringIO()),
+            ):
+                runpy.run_path(str(CLI), run_name="__main__")
+            change.assert_called_once_with(self.cloud, owner)
+            change.reset_mock()
+        self.effects["onboarding.run"].assert_not_called()
+        self.effects["gcp_setup.initialize"].assert_not_called()
+        self.effects["accounts.run"].assert_not_called()
+
+    def test_cpu_default_and_overrides(self):
+        for options, model in (
+            ([], "SPOT"),
+            (["--plan"], "SPOT"),
+            (["--standard", "--duration", "30m"], "STANDARD"),
+        ):
+            self.launch_json("cpu", *options)
+            self.assertEqual(
+                self.effects["pricing.placement"].call_args.args[1].model, model
+            )
+        self.settings.cpu.update(spot=False)
+        self.launch_json("cpu")
+        self.assertEqual(
+            self.effects["pricing.placement"].call_args.args[1].model, "STANDARD"
+        )
+
+    def test_cpu_bucket_denial_before_build(self):
+        from dgcloud.cloud import ApiError
+
+        bucket = "demo-viper-123456789012"
+        self.effects["worker.prepare"].return_value = replace(
+            self.source, bucket=bucket
+        )
+        self.cloud.call.side_effect = ApiError(403, "storage.buckets.get denied")
+        with (
+            patch.object(sys, "argv", ["dgcloud", "cpu"]),
+            redirect_stderr(io.StringIO()),
+            self.assertRaisesRegex(SystemExit, "HTTP 403.*viper.toml"),
+        ):
+            runpy.run_path(str(CLI), run_name="__main__")
+        self.effects["project.build"].assert_not_called()
+        self.effects["leases.admit"].assert_not_called()
+
     def test_automatic_cpu_cache(self):
         """Build on a miss, refresh placement, and consume the verified image."""
         name = VALUES["IMAGE_NAME"]

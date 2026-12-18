@@ -34,6 +34,21 @@ STORE = {
 
 
 class ProjectTests(unittest.TestCase):
+    def test_readable_foreign_recovery_bucket(self):
+        cloud = Mock(service_account=None)
+        cloud.call.side_effect = [STORE, {"projectNumber": "999"}]
+        with self.assertRaisesRegex(ValueError, "foreign bucket"):
+            p.check_recovery_bucket(cloud, STORE["name"])
+
+    def test_worker_cannot_create_recovery_objects(self):
+        cloud = Mock()
+        cloud.call.side_effect = [STORE, {"permissions": ["storage.buckets.get"]}]
+        with (
+            patch.object(p.metadata, "worker_project_number", return_value="456"),
+            self.assertRaisesRegex(RuntimeError, "storage.objects.create"),
+        ):
+            p.check_recovery_bucket(cloud, STORE["name"], worker=True)
+
     def test_rejects_ambiguous_bucket_references_before_lookup(self):
         cloud = Mock()
         for value in (

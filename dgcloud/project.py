@@ -95,6 +95,34 @@ def bucket(cloud, name):
     return info
 
 
+def missing_permissions(cloud, url):
+    """Check effective recovery permissions for the attached worker."""
+    query = urlencode({"permissions": RECOVERY_PERMISSIONS}, doseq=True)
+    granted = cloud.call(f"{url}/iam/testPermissions?{query}")
+    return sorted(set(RECOVERY_PERMISSIONS) - set(granted.get("permissions", [])))
+
+
+def check_recovery_bucket(cloud, name, *, worker=False):
+    """Check the committed destination before provisioning and again on the VM."""
+    if not valid_bucket_name(name):
+        raise ValueError("Invalid bucket in viper.toml")
+    url = f"{STORAGE}/{name}"
+    try:
+        info = cloud.call(url)
+    except ApiError as error:
+        if error.status not in (403, 404):
+            raise
+        raise RuntimeError(
+            f"{cloud.account} cannot verify gs://{name} (HTTP {error.status}). "
+            f"Select the bucket's project or commit a viper.toml destination "
+            f"owned by {cloud.project}."
+        ) from error
+    owner = metadata.worker_project_number(cloud) if worker else project_number(cloud)
+    verify_bucket(name, info, owner)
+    if worker and (missing := missing_permissions(cloud, url)):
+        raise RuntimeError(f"Worker lacks {', '.join(missing)} on gs://{name}")
+
+
 def verify_bucket(name, info, owner):
     """Reject foreign buckets and destinations without enforced public access prevention."""
     policy = info.get("iamConfiguration", {})

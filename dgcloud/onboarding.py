@@ -288,6 +288,14 @@ def _worker_access(cloud, requested=None, *, prompt=False, preview=False):
     return [_finding(name, f"{detail} · {cloud.service_account}")]
 
 
+def change_access(args, settings):
+    """Change only the selected project's direct worker Owner grant."""
+    cloud = Cloud(settings)
+    if not args.plan and cloud.account == cloud.service_account:
+        raise ValueError("Sign in as a project administrator.")
+    return _emit(_worker_access(cloud, args.access, preview=args.plan), args.json)
+
+
 def run(args, settings, repo):
     """Run requested checks. Only init can change settings or install infrastructure."""
     initialize = args.kind == "init"

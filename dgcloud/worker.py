@@ -405,6 +405,11 @@ def install(host, archive, source, *, cloud, seed, match, verbose=False, tunnel=
     progress.stage(
         "Installing worker tools and project" if source else "Installing worker tools"
     )
+    if source and source.bucket:
+        command += (
+            " && /usr/bin/python3 -IB dgcloud/preempt.py --check-bucket "
+            + shlex.quote(source.bucket)
+        )
     if tunnel:
         command += " && /usr/bin/python3 -IB dgcloud/tunnel.py setup " + shlex.quote(
             tunnel

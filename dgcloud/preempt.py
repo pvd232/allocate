@@ -22,7 +22,12 @@ from dgcloud.environment import viper_bucket
 from dgcloud.metadata import read as metadata
 from dgcloud.metadata import worker_project_number
 from dgcloud.ownership import owner_id
-from dgcloud.project import RECOVERY_PERMISSIONS, STORAGE, verify_bucket
+from dgcloud.project import (
+    RECOVERY_PERMISSIONS,
+    STORAGE,
+    check_recovery_bucket,
+    verify_bucket,
+)
 
 
 def wait():
@@ -302,6 +307,12 @@ def rescue(project):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--check-bucket":
+        try:
+            check_recovery_bucket(Cloud(), sys.argv[2], worker=True)
+        except (ValueError, RuntimeError) as error:
+            sys.exit(str(error))
+        sys.exit(0)
     if sys.argv[1:] in (["--retry-failed"], ["--check-publications"]):
         sys.exit(retry_failed(sys.argv[1] == "--check-publications"))
     wait()

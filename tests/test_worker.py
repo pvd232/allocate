@@ -108,6 +108,28 @@ if [ "$2" = tee ]; then cat > "$HOME/${3##*/}"; fi"""
         self.assertEqual(args[-3:], ["--", "-a", "-T"])
         command = args[1].removeprefix("--command=")
         self.assertNotIn(settings.account, command)
+        if source and source.bucket:
+            # Execute the shipped probe with local Python and simulated GCS responses.
+            probe = "/usr/bin/python3 -IB dgcloud/preempt.py --check-bucket"
+            self.assertIn(probe + " " + source.bucket, command)
+            (home / "probe.py").write_text("""
+import sys, runpy
+from unittest.mock import Mock
+sys.path.insert(0, ".")
+from dgcloud import cloud, metadata, project
+metadata.worker_project_number = lambda client: "123"
+cloud.Cloud = Mock()
+cloud.Cloud.return_value.call.side_effect = [
+    {"name": sys.argv[2], "projectNumber": "123", "iamConfiguration": {
+        "uniformBucketLevelAccess": {"enabled": True},
+        "publicAccessPrevention": "enforced"}},
+    {"permissions": project.RECOVERY_PERMISSIONS},
+]
+runpy.run_path("dgcloud/preempt.py", run_name="__main__")
+""")
+            command = command.replace(
+                probe, 'python3 -IB "$HOME/probe.py" --check-bucket'
+            )
         with archive.open("rb") as data:
             result = subprocess.run(
                 ["bash", "-c", command],

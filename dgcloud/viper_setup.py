@@ -6,7 +6,6 @@ import re
 import subprocess
 import tomllib
 from pathlib import Path
-from urllib.parse import urlencode
 
 from . import project
 from .environment import viper_settings
@@ -77,11 +76,7 @@ def _access(cloud, url):
     try:
         worker = cloud.service_account
         if worker and cloud.account == worker:
-            query = urlencode({"permissions": project.RECOVERY_PERMISSIONS}, doseq=True)
-            granted = cloud.call(f"{url}/iam/testPermissions?{query}")
-            missing = sorted(
-                set(project.RECOVERY_PERMISSIONS) - set(granted.get("permissions", []))
-            )
+            missing = project.missing_permissions(cloud, url)
             if missing:
                 return _finding(
                     "VIPER worker",

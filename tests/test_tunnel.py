@@ -245,8 +245,7 @@ class Tunnel(unittest.TestCase):
         host.chmod(0o755)
         (work / "check_python.sh").write_text("exit 0\n")
         (work / "tunnel_tools.py").write_text(
-            "import sys\n"
-            "print(sys.executable, *sys.argv[1:], sep='\\n')\n"
+            "import sys\nprint(sys.executable, *sys.argv[1:], sep='\\n')\n"
         )
         seed = work / "seed dir"
         for args, env, action, dest in [

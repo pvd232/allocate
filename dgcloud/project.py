@@ -3,6 +3,7 @@
 import hashlib
 import io
 import json
+import os
 import re
 import subprocess
 import tarfile
@@ -14,7 +15,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlencode
 
-from . import metadata, progress
+from . import image_recipe, metadata, progress
 from .capacity_advisor import Request, plan
 from .cloud import ApiError, error_message
 from .environment import valid_bucket_name
@@ -242,6 +243,39 @@ def connection(cloud, vm):
     return vm, ssh, flags
 
 
+def recipe_inputs():
+    """Keep default plans offline. An explicit pin can select a newer release."""
+    pin = os.environ.get("DGCLOUD_IMAGE_RECIPE", image_recipe.DEFAULT)
+    names = RECIPE + TUNNEL_RECIPE
+    if pin == image_recipe.DEFAULT:
+        inputs = {name: (SCRIPTS / name).read_bytes() for name in names}
+    else:
+        inputs = image_recipe.fetch(pin)
+    if set(inputs) != set(names) or hashlib.sha256(payload(inputs)).hexdigest() != pin:
+        raise ValueError("Image recipe differs from its published version")
+    return pin, inputs
+
+
+def bootstrap(files):
+    """Send only private manifests and the verifier through IAP."""
+    pin, inputs = recipe_inputs()
+    tunnel = "check_python.sh" in files
+    names = RECIPE + TUNNEL_RECIPE if tunnel else RECIPE
+    private = {key: files[key] for key in MANIFESTS}
+    expected = {key: inputs[key] for key in RECIPE}
+    if tunnel:
+        expected = tunnel_files(expected)
+    if files != {**private, **expected}:
+        raise ValueError("Image recipe changed after planning")
+    private["image_recipe.py"] = Path(image_recipe.__file__).read_bytes()
+    setup = f"python3 -IB image_recipe.py {pin} {' '.join(names)}; "
+    if tunnel:
+        setup += (
+            "mv check_image.sh check_python.sh; mv check_tunnel.sh check_image.sh; "
+        )
+    return payload(private), setup
+
+
 def run_remote(host, files, script, *, verbose=False):
     """Stream the declared payload to a dedicated image worker over IAP."""
     progress.stage(
@@ -249,13 +283,14 @@ def run_remote(host, files, script, *, verbose=False):
         if script == "build_image.sh"
         else "Checking dependencies offline on a fresh boot"
     )
+    archive_data, setup = bootstrap(files)
     vm, ssh, flags = host
     command = (
         f'set -eu; test "$(hostname -s)" = {vm["name"]}; '
-        'work=$(mktemp -d); cd "$work"; tar -xf -; bash ' + script
+        'work=$(mktemp -d); cd "$work"; tar -xf -; ' + setup + "bash " + script
     )
     with tempfile.TemporaryFile() as archive:
-        archive.write(payload(files))
+        archive.write(archive_data)
         archive.seek(0)
         progress.run_setup(
             [*ssh, "--command=" + command, *flags],
@@ -360,7 +395,8 @@ def selected(cloud, slug, *, name=None, with_tunnel=False):
 
 def tunnel_files(files):
     """Wrap the ordinary seed check for a CPU image with cached tunnel tools."""
-    extra = {path: (SCRIPTS / path).read_bytes() for path in TUNNEL_RECIPE}
+    _, inputs = recipe_inputs()
+    extra = {path: inputs[path] for path in TUNNEL_RECIPE}
     return {
         **files,
         "check_python.sh": files["check_image.sh"],
@@ -376,7 +412,8 @@ def image_spec(cloud, slug, manifests, *, with_tunnel=False):
         files = {key: manifests[key] for key in MANIFESTS}
     except KeyError as error:
         raise ValueError(f"Missing committed image input {error.args[0]}") from None
-    files.update({path: (SCRIPTS / path).read_bytes() for path in RECIPE})
+    _, inputs = recipe_inputs()
+    files.update({path: inputs[path] for path in RECIPE})
     if with_tunnel:
         files = tunnel_files(files)
     base = cloud.call("https://compute.googleapis.com/compute/v1/" + IMAGES["cpu"])

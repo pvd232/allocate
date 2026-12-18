@@ -202,6 +202,31 @@ The worker fetches the secret at service startup and keeps the credentials in me
 
 CPU launches with `--tunnel` use a separate cache with Node.js, Desktop Commander and the tunnel client. Prebuild it with `dgcloud image build . --with-tunnel`. GPU and base-image launches install those tools on the worker when you request a tunnel.
 
+### CPU image recipe versions
+
+Builders and fresh verification VMs download the [public image recipe](https://github.com/pvd232/allocate/tree/image-recipes) and check its full SHA-256 before writing any scripts. The Mac sends the project manifests and a small verifier over IAP. The default CLI includes the same recipe for offline planning. Identical script contents preserve existing image IDs.
+
+To use another trusted release without reinstalling the CLI, set `DGCLOUD_IMAGE_RECIPE` to the published 64-character SHA-256 for both planning and building. An override downloads the recipe on the Mac for image selection too. Unset it to return to the bundled pin. A failed download or digest mismatch stops the build.
+
+To publish a recipe, run the following from the repository root with a separate checkout of the `image-recipes` branch. Review the eight public inputs before publishing. Keep earlier archives available for pinned clients.
+
+```bash
+python3 - /path/to/image-recipes <<'PYTHON'
+import hashlib, sys
+from pathlib import Path
+from dgcloud import project as p
+
+data = p.payload({n: (p.SCRIPTS / n).read_bytes() for n in p.RECIPE + p.TUNNEL_RECIPE})
+target = Path(sys.argv[1]) / (hashlib.sha256(data).hexdigest() + ".tar")
+with target.open("xb") as out:
+    out.write(data)
+print(target)
+PYTHON
+```
+
+Commit and push only that archive on `image-recipes`. Verify the published digest before updating `DEFAULT` in `dgcloud/image_recipe.py` for a new CLI release.
+
+
 ## Pick up where you left off
 
 Project launches automatically create or reuse a private recovery bucket for your Google account and selected project. Preview the destination with `dgcloud cpu --plan`. Bare VMs skip storage setup.

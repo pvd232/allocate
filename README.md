@@ -8,7 +8,7 @@ This is an alpha preview for macOS and Linux. Start with a private development p
 
 **[Start here · Your first worker](docs/first-worker.md)** walks through installation, sign-in, a launch preview and cleanup. Expand a troubleshooting section only when you need it.
 
-Run this in a Git checkout. Give the account a short name like `personal`, sign in with Google and choose a project with billing enabled. dgcloud prepares worker access and networking. These project changes persist after release.
+Run this in a Git checkout. If you already have an active Google CLI account and project, confirm them. Otherwise, name the account, sign in and choose a project with billing enabled. dgcloud prepares worker access and networking. These project changes persist after release.
 
 ```sh
 dgcloud init

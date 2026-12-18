@@ -55,6 +55,7 @@ dgcloud init
 
 | When you see | What to do |
 | --- | --- |
+| Existing account and project | Confirm the email, project and worker. Press Enter to cancel. |
 | Account name | Press Enter for `personal` or type a short name. |
 | Google sign-in | Choose the email with project access and finish sign-in in your browser. |
 | A list of projects | Enter the list number or **project ID**. dgcloud selects a single available project automatically. |

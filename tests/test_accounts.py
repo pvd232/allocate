@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -29,6 +30,7 @@ class Accounts(unittest.TestCase):
                 clear=True,
             )
         )
+        self.enterContext(patch.object(config, "_context", return_value={}))
         self.enterContext(patch("os.umask"))
         self.enterContext(patch("sys.stdin.isatty", return_value=True))
         self.enterContext(patch("dgcloud.lifecycle.local_name", return_value=None))
@@ -51,6 +53,7 @@ class Accounts(unittest.TestCase):
 
     def provider(self, argv, *, env, **kwargs):
         self.assertEqual(argv[0], "gcloud")
+        self.assertNotIn("CLOUDSDK_ACTIVE_CONFIG_NAME", env)
         self.assertNotIn("GOOGLE_APPLICATION_CREDENTIALS", env)
         self.assertNotIn("CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT", env)
         folder = Path(env["CLOUDSDK_CONFIG"])
@@ -292,3 +295,88 @@ class Accounts(unittest.TestCase):
             self.assertIn("owner", out.getvalue())
             self.assertNotIn("IAM", out.getvalue())
             self.assertNotIn("Worker access", out.getvalue())
+
+    def test_existing_login_skips_registration_and_browser(self):
+        with (
+            patch.object(
+                config,
+                "_context",
+                return_value={"account": self.email, "project": "one-project"},
+            ),
+            patch("builtins.input", return_value="yes") as ask,
+            patch("dgcloud.onboarding.run", return_value=0) as setup,
+            redirect_stdout(io.StringIO()) as out,
+        ):
+            for command in ("init --owner", "init --worker", "init"):
+                ask.reset_mock()
+                self.invoke(command)
+                ask.assert_called_once()
+                self.assertIn("[y/N]", ask.call_args.args[0])
+                self.assertEqual(setup.call_args.args[1].account, self.email)
+                self.assertEqual(setup.call_args.args[1].project, "one-project")
+            self.assertIn(self.email, out.getvalue())
+            self.assertIn("one-project", out.getvalue())
+        self.assertFalse(accounts.root().exists())
+        self.assertEqual(self.logins, 0)
+
+    def test_decline_existing_owner_changes_nothing(self):
+        with (
+            patch.object(
+                config,
+                "_context",
+                return_value={"account": self.email, "project": "one-project"},
+            ),
+            patch("builtins.input", return_value=""),
+            patch("dgcloud.onboarding.run") as setup,
+        ):
+            self.invoke("init --owner")
+            setup.assert_not_called()
+        self.assertFalse(accounts.root().exists())
+
+    def test_switch_during_init_cancels_before_setup(self):
+        with (
+            patch.object(
+                config,
+                "_context",
+                side_effect=[
+                    {"account": self.email, "project": p}
+                    for p in ("one-project", "other-project")
+                ],
+            ),
+            patch("dgcloud.onboarding.run") as setup,
+        ):
+            self.assertEqual(self.invoke("init --owner"), 1)
+            setup.assert_not_called()
+
+
+@unittest.skipUnless(shutil.which("gcloud"), "requires the local Google CLI")
+class RealSdkBootstrap(unittest.TestCase):
+    def test_first_property_write_in_empty_private_directory(self):
+        # No authentication or API calls. Exercise the same SDK property
+        # writer that persists the active account after the browser returns.
+        with (
+            tempfile.TemporaryDirectory() as home,
+            patch.dict(
+                os.environ,
+                {
+                    "HOME": home,
+                    "CLOUDSDK_CONFIG": home + "/shared",
+                    "CLOUDSDK_ACTIVE_CONFIG_NAME": "work",
+                    "CLOUDSDK_COMPONENT_MANAGER_DISABLE_UPDATE_CHECK": "true",
+                    "CLOUDSDK_CORE_DISABLE_USAGE_REPORTING": "true",
+                },
+            ),
+        ):
+            folder = Path(home) / "new"
+            folder.mkdir()
+            accounts.sdk(
+                folder,
+                "config",
+                "set",
+                "core/disable_usage_reporting",
+                "true",
+                "--quiet",
+            )
+            self.assertTrue((folder / "configurations/config_default").is_file())
+            self.assertFalse((Path(home) / "shared").exists())
+            self.assertEqual(os.environ["CLOUDSDK_ACTIVE_CONFIG_NAME"], "work")

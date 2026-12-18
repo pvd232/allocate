@@ -649,7 +649,15 @@ def main():
                 accounts.run("account", "list")
                 accounts.run("account", "switch", input("Account name: ").strip())
             else:
-                accounts.run("account", "add", project=args.gcp_project)
+                # An existing Google CLI login already works for all project
+                # operations. Register a private sign-in only when needed.
+                existing = None
+                if not (accounts.root() / "selection.json").exists():
+                    existing = config.resolve(gcp_project=args.gcp_project)
+                if existing and existing.account and existing.project:
+                    args.existing = existing
+                else:
+                    accounts.run("account", "add", project=args.gcp_project)
         args.admin = True
 
     if args.kind in ("account", "project"):
@@ -723,9 +731,11 @@ def dispatch(cli, args):
         if args.kind in ("init", "doctor") or isinstance(error, config.ContextError):
             return onboarding.configuration_error(error, getattr(args, "json", False))
         raise ValueError(str(error)) from error
-    # An unattended role change must never take its recipient from a checkout.
-    if args.kind == "init" and args.access and repo is not None:
-        trusted = config.resolve(gcp_project=args.gcp_project)
+    # Confirm the very same target used by setup. Never accept a different
+    # recipient supplied by the checkout or a concurrent account switch.
+    existing = getattr(args, "existing", None)
+    if existing or (args.kind == "init" and args.access and repo is not None):
+        trusted = existing or config.resolve(gcp_project=args.gcp_project)
         if (trusted.project, trusted.account, trusted.service_account) != (
             settings.project,
             settings.account,
@@ -737,6 +747,22 @@ def dispatch(cli, args):
                 ),
                 args.json,
             )
+    if existing:
+        actions = {
+            "owner": "Grant all VMs using this worker full project access, including spending and deleting resources?",
+            "worker": "Remove the worker’s direct project Owner grant?",
+            None: "Prepare this project for VMs?",
+        }
+        with progress.pause():
+            print(
+                f"Account   {settings.account}\nProject   {settings.project}\nWorker    {settings.service_account}"
+            )
+            if input(actions[args.access] + " [y/N] ").strip().lower() not in (
+                "y",
+                "yes",
+            ):
+                print("Cancelled. No changes made.")
+                return 0
     with accounts.credentials(settings):
         return _run_configured(cli, args, settings, repo, launching)
 

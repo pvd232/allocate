@@ -57,7 +57,9 @@ def environment(folder, email=None, project=None):
     }
     values.update(
         CLOUDSDK_CONFIG=str(folder),
-        CLOUDSDK_ACTIVE_CONFIG_NAME="default",
+        # Let the SDK create its default on first write. Forcing a name
+        # makes gcloud require the configuration to exist before login.
+        CLOUDSDK_ACTIVE_CONFIG_NAME=None,
         CLOUDSDK_CORE_ACCOUNT=email,
         CLOUDSDK_CORE_PROJECT=project,
         GOOGLE_CLOUD_PROJECT=project,
@@ -141,7 +143,12 @@ def sign_in(folder):
             if not answer.isdigit() or not 1 <= int(answer) <= len(known):
                 raise ValueError("Choose a listed account number.")
             hint.append(known[int(answer) - 1])
-    sdk(folder, "auth", "login", *hint, "--update-adc", "--brief", interactive=True)
+    try:
+        sdk(folder, "auth", "login", *hint, "--update-adc", "--brief", interactive=True)
+    except subprocess.CalledProcessError:
+        raise ValueError(
+            "Google sign-in failed. Your previous selection is unchanged."
+        ) from None
     email = sdk(
         folder, "auth", "list", "--filter=status:ACTIVE", "--format=value(account)"
     ).strip()

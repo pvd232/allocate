@@ -241,6 +241,10 @@ def parse_cli(argv):
         switch = actions.add_parser("switch", help="Change the active " + kind)
         if kind == "account":
             switch.add_argument("label")
+            switch.add_argument(
+                "--account",
+                help="Use a signed-in email for this shared gcloud configuration in dgcloud only",
+            )
             actions.add_parser("add", help="Sign in and choose a project").add_argument(
                 "label", nargs="?"
             )
@@ -660,6 +664,13 @@ def parse_cli(argv):
             else 1
         )
         argv = [*words[:depth], "--help"]
+    if (
+        len(argv) == 2
+        and argv[0] == "account"
+        and argv[1] not in {"current", "list", "add", "remove", "switch"}
+        and re.fullmatch(accounts.LABEL, argv[1])
+    ):
+        argv = ["account", "switch", argv[1]]
     if argv[0] in ("account", "project") and len(argv) == 1:
         argv.append("current")
     if argv[0] in ("nat", "image", "bucket") and (
@@ -695,7 +706,7 @@ def main():
                 # An existing Google CLI login already works for all project
                 # operations. Register a private sign-in only when needed.
                 existing = None
-                if not (accounts.root() / "selection.json").exists():
+                if not accounts.selection().exists():
                     existing = config.resolve(gcp_project=args.gcp_project)
                 if existing and existing.account and existing.project:
                     args.existing = existing
@@ -709,6 +720,7 @@ def main():
             args.action,
             getattr(args, "label", None),
             getattr(args, "project_id", None),
+            **({"email": args.account} if getattr(args, "account", None) else {}),
         )
     if args.kind == "save" and (args.hush or args.watch or args.status):
         return dispatch(cli, args)

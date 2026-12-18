@@ -11,6 +11,7 @@ TARGET = "TARGET"
 
 # Canonical metavar for each value-taking option.
 OPTION_METAVARS = {
+    "--account": "EMAIL",
     "--branch": "BRANCH",
     "--duration": "DURATION",
     "--flex-wait": "WAIT_DURATION",

@@ -1,5 +1,6 @@
 """dgcloud's local account selection. Google handles browser login and token storage."""
 
+import configparser
 import fcntl
 import json
 import os
@@ -20,11 +21,50 @@ def root():
     return Path.home() / ".config/dgcloud/accounts"
 
 
+def selection():
+    private = root() / "selection.json"
+    shared = root() / "shared.json"
+    return private if private.exists() or not shared.exists() else shared
+
+
 def read():
     try:
-        return json.loads((root() / "selection.json").read_text())
+        return json.loads(selection().read_text())
     except FileNotFoundError:
         return {"active": None, "accounts": {}}
+
+
+def shared_profiles():
+    """Discover SDK labels without reading or copying credential material."""
+    folder = Path(os.environ.get("CLOUDSDK_CONFIG") or Path.home() / ".config/gcloud")
+    entries = {}
+    for path in sorted((folder / "configurations").glob("config_*")):
+        label = path.name.removeprefix("config_")
+        if not re.fullmatch(LABEL, label):
+            continue
+        parser = configparser.ConfigParser(interpolation=None)
+        try:
+            parser.read(path)
+            core = parser["core"]
+            email, project = core["account"], core["project"]
+            config._validate("account", email, config._RULES["account"])
+            config._validate("project", project, config._PROJECT)
+        except (KeyError, ValueError, configparser.Error):
+            continue
+        entries[label] = {"email": email, "project": project, "shared": True}
+    active = os.environ.get("CLOUDSDK_ACTIVE_CONFIG_NAME")
+    if not active:
+        try:
+            active = (folder / "active_config").read_text().strip()
+        except FileNotFoundError:
+            active = "default"
+    return {"accounts": entries, "active": active if active in entries else None}
+
+
+def choices():
+    if selection().exists():
+        return read()
+    return shared_profiles()
 
 
 def selected(state):
@@ -72,10 +112,20 @@ def environment(folder, email=None, project=None):
 @contextmanager
 def credentials(settings):
     """Keep this invocation pinned even if another terminal switches accounts."""
-    if not isinstance(settings, config.Settings) or settings.profile is None:
+    if not isinstance(settings, config.Settings) or not (
+        settings.profile or settings.label
+    ):
         yield
         return
-    changes = environment(settings.profile, settings.account, settings.project)
+    if settings.profile is None:
+        changes = {
+            "CLOUDSDK_ACTIVE_CONFIG_NAME": settings.label,
+            "CLOUDSDK_CORE_ACCOUNT": settings.account,
+            "CLOUDSDK_CORE_PROJECT": settings.project,
+            "GOOGLE_CLOUD_PROJECT": settings.project,
+        }
+    else:
+        changes = environment(settings.profile, settings.account, settings.project)
     changes["DGCLOUD_ACCOUNT_LABEL"] = settings.label
     previous = {key: os.environ.get(key) for key in changes}
     try:
@@ -251,9 +301,17 @@ def verify(folder, path, project, email):
 
 def resolve():
     state = read()
-    if not state["accounts"] and not (root() / "selection.json").exists():
+    if not state["accounts"] and not selection().exists():
         return None
     record = selected(state)
+    if record.get("shared"):
+        label = state["active"]
+        config._validate("account name", label, LABEL)
+        return {
+            "account": record["email"],
+            "project": record["project"],
+            "label": label,
+        }
     folder = directory(record)
     project = record["project"]
     path = adc(folder, project)
@@ -275,11 +333,26 @@ def show(state, name):
     print("*" if name == state["active"] else " ", name, row["email"], row["project"])
 
 
-def run(kind, action, name=None, project=None):
+def run(kind, action, name=None, project=None, *, email=None):
     if action in ("list", "current"):
-        state = read()
+        state = choices()
         if kind == "project":
             row = selected(state)
+            if action == "list" and row.get("shared"):
+                print(
+                    subprocess.check_output(
+                        [
+                            "gcloud",
+                            "projects",
+                            "list",
+                            "--account=" + row["email"],
+                            "--format=value(projectId)",
+                            "--quiet",
+                        ],
+                        text=True,
+                    ).strip()
+                )
+                return
             print(
                 row["project"]
                 if action == "current"
@@ -297,7 +370,7 @@ def run(kind, action, name=None, project=None):
     base.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (base / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        state = read()
+        state = choices() if kind == "account" and action == "switch" else read()
         entries = state["accounts"]
         old = None
         if action == "add":
@@ -322,25 +395,53 @@ def run(kind, action, name=None, project=None):
             state["active"] = name
         elif kind == "project":
             row = selected(state)
+            if row.get("shared"):
+                raise ValueError(
+                    "Use dgcloud account NAME to select a gcloud configuration."
+                )
             row["project"] = choose(directory(row), project, row["email"])
         elif name not in entries:
             raise ValueError("Unknown account. Run dgcloud account list.")
         elif action == "remove":
-            old = directory(entries.pop(name))
+            removed = entries.pop(name)
+            if not removed.get("shared"):
+                old = directory(removed)
             if name == state["active"]:
                 state["active"] = None
         else:
             row = entries[name]
-            choose(directory(row), row["project"], row["email"])
+            if email is not None:
+                if not row.get("shared"):
+                    raise ValueError(
+                        "--account only applies to shared gcloud configurations."
+                    )
+                config._validate("account", email, config._RULES["account"])
+                row["email"] = email
+            if row.get("shared"):
+                known = subprocess.check_output(
+                    ["gcloud", "auth", "list", "--format=value(account)", "--quiet"],
+                    text=True,
+                    timeout=15,
+                ).splitlines()
+                if row["email"] not in known:
+                    raise ValueError("Sign in with gcloud for " + row["email"])
+            else:
+                choose(directory(row), row["project"], row["email"])
             state["active"] = name
         with tempfile.NamedTemporaryFile(mode="w", dir=base, delete=False) as stream:
             json.dump(state, stream)
-        Path(stream.name).replace(base / "selection.json")
+        target = selection()
+        if action == "add":
+            target = base / "selection.json"
+        elif not target.exists():
+            target = base / "shared.json"
+        Path(stream.name).replace(target)
         from . import ssh_config
 
         ssh_config.select_routes(state)
-        if old:
-            shutil.rmtree(old)
+        if action == "remove":
+            if old:
+                shutil.rmtree(old)
             print(f"Removed {name} from dgcloud on this computer.")
         else:
             show(state, state["active"])

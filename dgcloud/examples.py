@@ -296,9 +296,13 @@ EXAMPLES = {
 for group, rows in {
     "account": [
         ("account add personal", "Sign in and choose a project"),
-        ("account list", "List saved accounts"),
+        ("account list", "List saved accounts or gcloud configurations"),
         ("account current", "Show the account and project"),
         ("account switch personal", "Return to the last project for personal"),
+        (
+            "account switch lab --account user@example.org",
+            "Choose a signed-in email for a shared configuration",
+        ),
         (
             "account remove personal",
             "Forget this local sign-in and leave cloud resources intact",
@@ -312,7 +316,9 @@ for group, rows in {
 }.items():
     EXAMPLES[group] = rows
     for command, note in rows:
-        EXAMPLES[" ".join(command.split()[:2])] = [(command, note)]
+        EXAMPLES.setdefault(" ".join(command.split()[:2]), []).append((command, note))
+
+EXAMPLES["account"].append(("account work", "Switch to work in dgcloud only"))
 
 
 class DgcloudParser(argparse.ArgumentParser):

@@ -90,6 +90,63 @@ class Accounts(unittest.TestCase):
         with patch.object(sys, "argv", ["dgcloud", *command.split()]):
             return cli.main()
 
+    def test_shared_sdk_shorthand_and_selection_are_local(self):
+        folder = Path(os.environ["CLOUDSDK_CONFIG"])
+        configs = folder / "configurations"
+        configs.mkdir(parents=True)
+        (folder / "active_config").write_text("personal")
+        for label in ("personal", "work"):
+            (configs / ("config_" + label)).write_text(
+                f"[core]\naccount = {label}@example.org\nproject = {label}-project\n"
+            )
+        self.invoke("account list")
+        self.assertIn(
+            "* personal personal@example.org personal-project", sys.stdout.getvalue()
+        )
+        self.assertFalse(accounts.root().exists())
+        with patch("subprocess.check_output", return_value="work@example.org\n"):
+            self.invoke("account work")
+            self.invoke("project current")
+            self.assertEqual(config.resolve().project, "work-project")
+            with accounts.credentials(config.resolve()):
+                self.assertEqual(os.environ["CLOUDSDK_ACTIVE_CONFIG_NAME"], "work")
+                self.assertEqual(
+                    os.environ["CLOUDSDK_CORE_ACCOUNT"], "work@example.org"
+                )
+            self.assertNotIn("CLOUDSDK_ACTIVE_CONFIG_NAME", os.environ)
+            with self.assertRaises(ValueError):
+                self.invoke("account personal")
+            self.assertEqual(config.resolve().label, "work")
+        self.assertEqual((folder / "active_config").read_text(), "personal")
+        self.assertFalse((accounts.root() / "selection.json").exists())
+        self.assertEqual(self.logins, 0)
+
+    def test_repair_shared_pairing_for_another_user(self):
+        folder = Path(os.environ["CLOUDSDK_CONFIG"])
+        configs = folder / "configurations"
+        configs.mkdir(parents=True)
+        source = configs / "config_research-42"
+        original = "[core]\naccount = stale@example.org\nproject = telescope-345\n"
+        source.write_text(original)
+        with patch("subprocess.check_output", return_value="researcher@example.org\n"):
+            self.invoke("account switch research-42 --account researcher@example.org")
+            self.invoke("account research-42")
+            self.assertEqual(config.resolve().account, "researcher@example.org")
+            self.assertEqual(config.resolve().project, "telescope-345")
+            before = accounts.selection().read_bytes()
+            with self.assertRaises(ValueError):
+                self.invoke("account switch research-42 --account unknown@example.org")
+            self.assertEqual(accounts.selection().read_bytes(), before)
+        self.assertEqual(source.read_text(), original)
+        self.assertFalse((folder / "active_config").exists())
+
+    def test_private_login_cannot_be_rebound(self):
+        self.invoke("account add research")
+        before = accounts.selection().read_bytes()
+        with self.assertRaisesRegex(ValueError, "shared gcloud"):
+            self.invoke("account switch research --account another@example.org")
+        self.assertEqual(accounts.selection().read_bytes(), before)
+
     def test_first_init_and_repeat(self):
         with (
             patch("builtins.input", return_value="personal"),

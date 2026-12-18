@@ -220,12 +220,15 @@ class ExampleInvocations(unittest.TestCase):
         if command in ("account", "project"):
             self.client.assert_not_called()
             self.effects["config.resolve"].assert_not_called()
+            if words == ["account", "work"]:
+                words = ["account", "switch", "work"]
             value = words[2] if len(words) > 2 else None
             self.effects["accounts.run"].assert_called_once_with(
                 command,
                 words[1],
                 value if command == "account" else None,
                 value if command == "project" else None,
+                **({"email": words[-1]} if "--account" in words else {}),
             )
             return
         if command == "--version":

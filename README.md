@@ -119,11 +119,15 @@ Worker mode preserves other permissions, including inherited grants. It cannot u
 | `dgcloud account add work` | Sign in with Google, choose a project and select work |
 | `dgcloud account list` | Show saved accounts and mark the active one |
 | `dgcloud account current` | Show the selected email and project |
+| `dgcloud account work` | Short form of `dgcloud account switch work` |
 | `dgcloud account switch personal` | Restore the last project used with personal |
+| `dgcloud account switch lab --account user@example.org` | Pair a shared configuration with an existing Google login in dgcloud |
 | `dgcloud project list` | List projects visible to the active account |
 | `dgcloud project switch research-lab` | Validate and remember the project |
 | `dgcloud project current` | Print the current project ID |
 | `dgcloud account remove work` | Delete that local sign-in and leave remote resources running |
+
+Before you save a dgcloud account, `dgcloud account list` reads named gcloud configurations with both an email and a project. The first shared switch saves those pairings locally. Use `--account` to correct a pairing using an email from `gcloud auth list`. This checks the local login list. Google checks project permissions when you run the requested operation. Private dgcloud logins keep their own credentials.
 
 Run `dgcloud init` once per unprepared project. Switching changes which workers you see. Switch back to manage earlier leases. Check `dgcloud status` before removing an account. Removal leaves Google authorization in place. A failed switch preserves the previous selection.
 

@@ -135,17 +135,34 @@ def setup(resource):
     service = unit(user, resource)
     if ROOT != Path(f"/home/{user}/tools/dgcloud"):
         raise ValueError("Expected the worker installation directory")
-    if (
-        subprocess.run(["sudo", "-n", "test", "-d", tools.SEED], check=False).returncode
-        == 0
-    ):
-        tools.claim(TOOLS)
+    path = Path("/etc/systemd/system") / SERVICE
+    if path.exists():
+        if path.read_text() != service:
+            raise ValueError("A different tunnel service is already installed.")
+        if healthy():
+            return
+        subprocess.run(["sudo", "-n", "systemctl", "restart", SERVICE], check=True)
     else:
-        tools.install(TOOLS)
+        install_service(path, service)
+    wait_ready()
+
+
+def install_service(path, service):
+    """Reuse verified tools on a retry after a partial installation."""
+    if not TOOLS.exists():
+        if (
+            subprocess.run(
+                ["sudo", "-n", "test", "-d", tools.SEED], check=False
+            ).returncode
+            == 0
+        ):
+            tools.claim(TOOLS)
+        else:
+            tools.install(TOOLS)
     tools.check(TOOLS)
     tools.probe(tools.command(TOOLS))
     subprocess.run(
-        ["sudo", "-n", "tee", f"/etc/systemd/system/{SERVICE}"],
+        ["sudo", "-n", "tee", str(path)],
         input=service,
         text=True,
         stdout=subprocess.DEVNULL,
@@ -155,13 +172,20 @@ def setup(resource):
     subprocess.run(
         ["sudo", "-n", "systemctl", "enable", "--now", "--quiet", SERVICE], check=True
     )
+
+
+def healthy():
+    try:
+        return ready()
+    except (OSError, http.client.HTTPException, KeyError, TypeError, ValueError):
+        return False
+
+
+def wait_ready():
     deadline = time.monotonic() + 100
     while time.monotonic() < deadline:
-        try:
-            if ready():
-                return
-        except (OSError, http.client.HTTPException, KeyError, TypeError, ValueError):
-            pass
+        if healthy():
+            return
         time.sleep(1)
     raise SystemExit(
         "Check the Secret Manager API, worker access, two-line secret and tunnel registration."
@@ -169,5 +193,7 @@ def setup(resource):
 
 
 if __name__ == "__main__":
-    action, reference = sys.argv[1:]
+    action, reference, *expected = sys.argv[1:]
+    if expected and expected != [metadata.read("instance/id")[0]]:
+        sys.exit("Worker identity changed")
     {"setup": setup, "serve": serve}[action](reference)

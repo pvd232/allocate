@@ -631,6 +631,110 @@ class ExampleInvocations(unittest.TestCase):
         self.assertEqual(result["image_selection"]["match"], "exact")
         self.assertNotIn("tunnel", result)
 
+    def running_tunnel_worker(self):
+        from dgcloud.ownership import owner_id
+
+        owner = owner_id(self.cloud)
+        vm = {
+            "name": "allocate-cpu-123-45",
+            "id": "42",
+            "zone": "us-west4-a",
+            "status": "RUNNING",
+            "labels": {"allocate-owner": owner, "keep": "yes"},
+            "metadata": {"items": [{"key": "allocate-owner", "value": owner}]},
+            "serviceAccounts": [{"email": self.cloud.service_account}],
+            "labelFingerprint": "fingerprint",
+        }
+        self.effects["lifecycle.inventory"].return_value = [vm]
+        self.effects["lifecycle.connection"].return_value = (vm, ["ssh"], ["-T"])
+        self.effects["leases.admit"].side_effect = AssertionError("Unexpected launch")
+        return vm
+
+    def test_tunnel_only_attaches_and_repeats_without_relabeling(self):
+        vm = self.running_tunnel_worker()
+        ref = "projects/research-lab/secrets/bami-cpu-personal/versions/latest"
+        labels = {**vm["labels"], "allocate-tunnel": tunnel_label(ref)}
+        attached = dict(vm, labels=labels)
+        page = {"items": {"zones/us-west4-a": {"instances": [attached]}}}
+        self.cloud.call.side_effect = [
+            vm,
+            {},
+            self.tunnel_policy(),
+            {},
+            page,
+            attached,
+            page,
+            self.tunnel_policy(),
+        ]
+        with patch("dgcloud.progress.run_setup") as setup:
+            for _ in range(2):
+                with (
+                    patch.object(
+                        sys, "argv", ["dgcloud", "cpu", "--tunnel", "bami-cpu-personal"]
+                    ),
+                    redirect_stdout(io.StringIO()) as out,
+                    redirect_stderr(io.StringIO()),
+                ):
+                    runpy.run_path(str(CLI), run_name="__main__")
+                self.assertIn("Tunnel ready", out.getvalue())
+                self.assertIn("setup " + ref + " 42", setup.call_args.args[0][1])
+        self.assertEqual(setup.call_count, 2)
+        self.assertEqual(
+            self.cloud.call.call_args_list[3].args,
+            (
+                "/zones/us-west4-a/instances/allocate-cpu-123-45/setLabels",
+                "POST",
+                {"labels": labels, "labelFingerprint": "fingerprint"},
+            ),
+        )
+        self.cloud.wait.assert_called_once()
+        for key in (
+            "onboarding.repository",
+            "pricing.placement",
+            "leases.admit",
+            "leases.release",
+            "worker.install",
+        ):
+            self.effects[key].assert_not_called()
+
+    def test_attach_fails_closed(self):
+        vm = self.running_tunnel_worker()
+        for rows in (
+            [],
+            [dict(vm, status="TERMINATED")],
+            [vm, dict(vm, name="dgcloud-cpu-987-65")],
+        ):
+            self.effects["lifecycle.inventory"].return_value = rows
+            with self.assertRaises(SystemExit):
+                self.launch_json("cpu", "--tunnel", "demo")
+        self.cloud.call.assert_not_called()
+        self.effects["lifecycle.inventory"].return_value = [vm]
+        for change in (
+            {"id": "43"},
+            {"serviceAccounts": []},
+            {"labels": {}},
+            {"labels": {**vm["labels"], "allocate-tunnel": "other"}},
+        ):
+            self.cloud.call.return_value = dict(vm, **change)
+            with self.assertRaises(SystemExit):
+                self.launch_json("cpu", "--tunnel", "demo")
+        self.cloud.call.side_effect = [vm, {}, RuntimeError("denied")]
+        with self.assertRaises(SystemExit):
+            self.launch_json("cpu", "--tunnel", "demo")
+        self.effects["lifecycle.connection"].assert_not_called()
+        self.effects["leases.admit"].assert_not_called()
+        self.effects["leases.release"].assert_not_called()
+
+    def test_attach_plan_is_read_only(self):
+        vm = self.running_tunnel_worker()
+        self.cloud.call.side_effect = [vm, {}]
+        self.assertEqual(
+            self.launch_json("cpu", "--tunnel", "demo", "--plan")["tunnel"], "planned"
+        )
+        self.assertEqual(self.cloud.call.call_count, 2)
+        self.effects["lifecycle.connection"].assert_not_called()
+        self.effects["leases.admit"].assert_not_called()
+
     def test_tunnel_plan_and_activation(self):
         """The secret reference reaches installation after a private preview."""
         self.effects["config.resolve"].return_value = replace(
@@ -639,14 +743,14 @@ class ExampleInvocations(unittest.TestCase):
             tunnel_secret="cpu-secret",
             tunnel_version="2",
         )
-        preview = self.launch_json("cpu", "--tunnel", "--plan")
+        preview = self.launch_json("cpu", ".", "--tunnel", "--plan")
         self.assertEqual(preview["tunnel"], "planned")
         self.assertNotIn("cpu-secret", json.dumps(preview))
         self.cloud.call.assert_not_called()
         self.effects["worker.install"].assert_not_called()
         for args, secret in [
             (("cpu", "--bare", "--tunnel"), "cpu-secret"),
-            (("gpu", "--duration", "4h", "--tunnel", "gpu-secret"), "gpu-secret"),
+            (("gpu", ".", "--duration", "4h", "--tunnel", "gpu-secret"), "gpu-secret"),
         ]:
             with self.subTest(args=args):
                 reference = (
@@ -719,7 +823,7 @@ class ExampleInvocations(unittest.TestCase):
 
         with patch("dgcloud.network.subprocess.run", side_effect=grant) as run:
             for _ in range(2):
-                self.launch_json("cpu", "--tunnel", secret)
+                self.launch_json("cpu", ".", "--tunnel", secret)
             run.assert_called_once()
         calls = self.cloud.call.call_args_list
         for i in (1, 2, 5):
@@ -749,7 +853,7 @@ class ExampleInvocations(unittest.TestCase):
                 ) as run,
                 self.assertRaises(SystemExit),
             ):
-                self.launch_json("cpu", "--tunnel", "demo-personal")
+                self.launch_json("cpu", ".", "--tunnel", "demo-personal")
             run.assert_called_once()
             for task in ("project.build", "leases.admit", "worker.install"):
                 self.effects[task].assert_not_called()
@@ -763,7 +867,7 @@ class ExampleInvocations(unittest.TestCase):
             self.settings,
         ]
         with self.assertRaises(SystemExit):
-            self.launch_json("cpu", "--tunnel", "demo-personal")
+            self.launch_json("cpu", ".", "--tunnel", "demo-personal")
         self.client.assert_not_called()
         self.effects["worker.install"].assert_not_called()
 
@@ -805,7 +909,7 @@ class ExampleInvocations(unittest.TestCase):
             "offline verification failed"
         )
         with self.assertRaises(SystemExit):
-            self.launch_json("cpu", "--tunnel", "terminal")
+            self.launch_json("cpu", ".", "--tunnel", "terminal")
         self.assertTrue(self.effects["project.build"].call_args.kwargs["with_tunnel"])
         self.effects["leases.admit"].assert_not_called()
         self.effects["worker.install"].assert_not_called()

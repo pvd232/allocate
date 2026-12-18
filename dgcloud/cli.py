@@ -24,7 +24,6 @@ from dgcloud import (
     accounts,
     buckets,
     config,
-    gcp_setup,
     git_access,
     iap,
     images,
@@ -367,7 +366,7 @@ def parse_cli(argv):
             "--tunnel",
             nargs="?",
             const=True,
-            help="Grant the worker access to the selected secret and start the OpenAI tunnel",
+            help="Attach to a running VM. Specify a project or --bare to launch with a tunnel.",
         )
         source = p.add_mutually_exclusive_group()
         source.add_argument(
@@ -724,6 +723,35 @@ def dispatch(cli, args):
         )
     ):
         cli.error(f"Use {nomenclature.TARGET_HELP}")
+    if (
+        launching
+        and args.tunnel is not None
+        and not (args.project or args.bare or args.restore)
+    ):
+        if (
+            args.duration
+            or args.branch
+            or args.image
+            or args.model
+            or args.region
+            or args.nat
+            or getattr(args, "machine", None)
+        ):
+            cli.error(
+                "Specify a project or --bare to launch with a tunnel. Omit launch options to attach."
+            )
+        # Resolve the active identity before checkout detection or launch defaults.
+        settings = config.resolve(gcp_project=args.gcp_project)
+        resource = settings.tunnel_resource(args.tunnel)
+        with accounts.credentials(settings):
+            return lifecycle.attach_tunnel(
+                Cloud(settings),
+                args.kind,
+                resource,
+                plan=args.plan,
+                as_json=args.json,
+                verbose=args.verbose,
+            )
     project = getattr(args, "project", None)
     if (
         args.kind == "image"
@@ -922,12 +950,9 @@ def launch(args, cloud, directory):
         source = replace(source, bucket=name)
         if not args.plan and report["ranked"] and name == buckets.default(cloud):
             buckets.ensure(cloud, name)
-    label = worker.tunnel_label(args.tunnel) if args.tunnel else None
-    if label and not args.plan:
-        worker.check_tunnel(cloud, label)
-        if report["ranked"]:
-            progress.stage("Checking worker access to the tunnel secret")
-            gcp_setup.ensure_tunnel_access(cloud, args.tunnel)
+    label = None
+    if args.tunnel and not args.plan and report["ranked"]:
+        label = worker.prepare_tunnel(cloud, args.tunnel)
     if (
         selection
         and selection["match"] == "build"

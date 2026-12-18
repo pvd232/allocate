@@ -196,6 +196,52 @@ def tunnel_label(resource):
     return hashlib.sha256(resource.split("/versions/")[0].encode()).hexdigest()[:32]
 
 
+def prepare_tunnel(cloud, resource, *, vm=None, plan=False):
+    """Check availability and confirm access before either installation path."""
+    from . import gcp_setup
+
+    label = tunnel_label(resource)
+    existing = vm["labels"].get("allocate-tunnel") if vm else None
+    if existing and existing != label:
+        raise ValueError("This VM already has a different tunnel.")
+    check_tunnel(cloud, label, lease=vm if existing else None)
+    if not plan:
+        progress.stage("Checking worker access to the tunnel secret")
+        gcp_setup.ensure_tunnel_access(cloud, resource)
+    return label
+
+
+def tunnel_command(resource, instance_id, *, stream=False):
+    """Run one installer under a VM-local lock, including on older workers."""
+    script = "-" if stream else "dgcloud/tunnel.py"
+    args = [
+        "flock",
+        "-w",
+        "120",
+        "." if stream else "dgcloud",
+        "/usr/bin/python3",
+        "-IB",
+        script,
+        "setup",
+        resource,
+        instance_id,
+    ]
+    return shlex.join(args)
+
+
+def install_tunnel(host, resource, *, verbose=False):
+    """Send only the current installer to an existing worker over IAP."""
+    vm, ssh, flags = host
+    # From this directory Python resolves <stdin> beside the installed tunnel.py.
+    command = 'cd "$HOME/tools/dgcloud/dgcloud" && ' + tunnel_command(
+        resource, vm["id"], stream=True
+    )
+    with (ROOT / "dgcloud/tunnel.py").open("rb") as script:
+        progress.run_setup(
+            [*ssh, "--command=" + command, *flags], stdin=script, verbose=verbose
+        )
+
+
 def check_tunnel(cloud, label, *, lease=None):
     """Require a free secret before admission and the leased instance alone at setup."""
     found = False
@@ -412,9 +458,7 @@ def install(host, archive, source, *, cloud, seed, match, verbose=False, tunnel=
             + shlex.quote(source.bucket)
         )
     if tunnel:
-        command += " && /usr/bin/python3 -IB dgcloud/tunnel.py setup " + shlex.quote(
-            tunnel
-        )
+        command += " && " + tunnel_command(tunnel, vm["id"])
     with archive.open("rb") as stream:
         return progress.run_setup(
             [*ssh, "--command=" + command, *flags],

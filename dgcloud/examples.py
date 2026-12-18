@@ -56,7 +56,7 @@ EXAMPLES = {
             "Preview a specific save from dgcloud restore --list",
         ),
         ("cpu --plan", "Preview placement and the CPU image choice"),
-        ("cpu --tunnel cpu-tunnel --plan", "Preview a Desktop Commander launch"),
+        ("cpu . --tunnel cpu-tunnel --plan", "Preview a Desktop Commander launch"),
         ("cpu --spot --duration 8h", "Launch for up to eight hours"),
         ("cpu --json", "Launch and print the worker receipt as JSON"),
         (
@@ -83,7 +83,7 @@ EXAMPLES = {
         ("gpu --duration 4h --plan", "Preview GPU placement without launching"),
         ("gpu --spot --duration 4h", "Launch a Spot L4 from this checkout"),
         (
-            "gpu --duration 4h --tunnel gpu-tunnel --plan",
+            "gpu . --duration 4h --tunnel gpu-tunnel --plan",
             "Preview a GPU with Desktop Commander",
         ),
         ("gpu --restore --duration 4h", "Resume saved work on a new GPU"),

@@ -403,6 +403,63 @@ def connect(cloud, vm, *, announce=True, ready=False):
         )
 
 
+def attach_tunnel(cloud, target, resource, *, plan=False, as_json=False, verbose=False):
+    """Attach only to an existing worker belonging to the active account and project."""
+    from . import worker
+
+    vm = select(
+        cloud,
+        target,
+        rows=[row for row in inventory(cloud) if row["status"] == "RUNNING"],
+    )
+    if not vm or vm["status"] != "RUNNING":
+        raise ValueError(f"No running {target} worker in {cloud.project}.")
+    name = vm["name"]
+    scope = f"/zones/{vm['zone']}"
+    path = f"{scope}/instances/{name}"
+    current = cloud.call(path)
+    if (
+        not leases.matches_resource(current, name, vm["id"])
+        or not owns(current, owner_id(cloud))
+        or current["status"] != "RUNNING"
+        or [s["email"] for s in current.get("serviceAccounts", [])]
+        != [cloud.service_account]
+    ):
+        raise ValueError(
+            "Worker identity changed or the attached service account differs."
+        )
+    label = worker.prepare_tunnel(cloud, resource, vm=current, plan=plan)
+    if plan:
+        print(
+            json.dumps({"name": name, "tunnel": "planned"})
+            if as_json
+            else f"Would attach a tunnel to {name} in {cloud.project} as {cloud.account}"
+        )
+        return
+    host = connection(cloud, vm)
+    labels = current["labels"]
+    if not labels.get("allocate-tunnel"):
+        op = cloud.call(
+            path + "/setLabels",
+            "POST",
+            {
+                "labelFingerprint": current["labelFingerprint"],
+                "labels": {**labels, "allocate-tunnel": label},
+            },
+        )
+        result = cloud.wait(scope, op)
+        if "error" in result:
+            raise RuntimeError(error_message(result["error"]))
+        worker.check_tunnel(cloud, label, lease=vm)
+    progress.stage("Connecting the existing worker to OpenAI")
+    worker.install_tunnel(host, resource, verbose=verbose)
+    print(
+        json.dumps({"name": name, "tunnel": "ready"})
+        if as_json
+        else f"Tunnel ready · {name}"
+    )
+
+
 def refresh(cloud, short, name):
     """Reconcile a local alias with a worker in the selected project."""
     vm = select(cloud, short, name)
@@ -767,9 +824,7 @@ def save(targets, *, dry_run=False, instance_id=None, cloud=None):
     here = local_name()
     if instance_id:
         if not here or not instance_id.isdigit():
-            raise ValueError(
-                "A remote save requires a dgcloud VM and its numeric ID"
-            )
+            raise ValueError("A remote save requires a dgcloud VM and its numeric ID")
         print(save_here(dry_run=dry_run, instance_id=instance_id))
         return
     if not targets and here:

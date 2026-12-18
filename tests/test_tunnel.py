@@ -270,7 +270,11 @@ class Tunnel(unittest.TestCase):
             archive.touch()
             for ref in [None, REFERENCE]:
                 worker.install(
-                    ({"name": "allocate-cpu-1-2", "model": "STANDARD"}, ["ssh"], []),
+                    (
+                        {"name": "allocate-cpu-1-2", "model": "STANDARD", "id": "42"},
+                        ["ssh"],
+                        [],
+                    ),
                     archive,
                     None,
                     cloud=Mock(settings=config.Settings(project="worker-project")),

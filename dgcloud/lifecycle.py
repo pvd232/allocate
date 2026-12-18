@@ -9,7 +9,7 @@ import sys
 import time
 import uuid
 
-from . import accounts, leases, network, nomenclature, progress
+from . import accounts, leases, metadata, network, nomenclature, progress
 from .cloud import Cloud, error_message, instances
 from .leases import deadline, timestamp
 from .ownership import owner_id, owns
@@ -407,6 +407,49 @@ def attach_tunnel(cloud, target, resource, *, plan=False, as_json=False, verbose
     """Attach only to an existing worker belonging to the active account and project."""
     from . import worker
 
+    name = local_name()
+    host = None
+    if name:
+        if role(name) != target:
+            raise ValueError(f"This worker is a {role(name)}, not a {target}.")
+        if (
+            cloud.account != cloud.service_account
+            or metadata.read("instance/name")[0] != name
+        ):
+            raise ValueError(
+                "Expected the current VM and its attached service account."
+            )
+        owner_id(cloud)  # Verify the attached identity, project and launch owner.
+        ident = metadata.read("instance/id")[0]
+        if not ident.isascii() or not ident.isdecimal():
+            raise ValueError("Invalid worker instance ID.")
+        if not plan:
+            from . import gcp_setup
+
+            gcp_setup.ensure_tunnel_access(cloud, resource)
+    else:
+        vm, host = _remote_tunnel(cloud, target, resource, plan=plan)
+        name, ident = vm["name"], vm["id"]
+    if plan:
+        print(
+            json.dumps({"name": name, "tunnel": "planned"})
+            if as_json
+            else f"Would attach a tunnel to {name} in {cloud.project} as {cloud.account}"
+        )
+        return
+    progress.stage("Connecting the existing worker to OpenAI")
+    worker.install_tunnel(ident, resource, host=host, verbose=verbose)
+    print(
+        json.dumps({"name": name, "tunnel": "ready"})
+        if as_json
+        else f"Tunnel ready · {name}"
+    )
+
+
+def _remote_tunnel(cloud, target, resource, *, plan):
+    """Find and reserve a remote worker only when running off the VM."""
+    from . import worker
+
     vm = select(
         cloud,
         target,
@@ -430,12 +473,7 @@ def attach_tunnel(cloud, target, resource, *, plan=False, as_json=False, verbose
         )
     label = worker.prepare_tunnel(cloud, resource, vm=current, plan=plan)
     if plan:
-        print(
-            json.dumps({"name": name, "tunnel": "planned"})
-            if as_json
-            else f"Would attach a tunnel to {name} in {cloud.project} as {cloud.account}"
-        )
-        return
+        return vm, None
     host = connection(cloud, vm)
     labels = current["labels"]
     if not labels.get("allocate-tunnel"):
@@ -451,13 +489,7 @@ def attach_tunnel(cloud, target, resource, *, plan=False, as_json=False, verbose
         if "error" in result:
             raise RuntimeError(error_message(result["error"]))
         worker.check_tunnel(cloud, label, lease=vm)
-    progress.stage("Connecting the existing worker to OpenAI")
-    worker.install_tunnel(host, resource, verbose=verbose)
-    print(
-        json.dumps({"name": name, "tunnel": "ready"})
-        if as_json
-        else f"Tunnel ready · {name}"
-    )
+    return vm, host
 
 
 def refresh(cloud, short, name):

@@ -178,7 +178,7 @@ Use `--tunnel` to give a private [OpenAI Secure MCP Tunnel](https://developers.o
 
 1. Register the tunnel in OpenAI and create a restricted runtime key with Tunnels Read and Use.
 2. Enable Secret Manager in the project that holds the secret. Store the tunnel ID on line one and the runtime key on line two of a single secret version.
-3. Attach with `dgcloud cpu --tunnel SECRET` or `dgcloud gpu --tunnel SECRET`. This requires one running worker of that kind. It never creates or starts a VM, even inside a checkout. dgcloud uses the selected account and project, checks for a direct Secret Accessor grant on that secret, and adds it if missing. It waits for Google to confirm the binding before starting the installer. The grant persists after release and every VM sharing that worker service account can read the secret. Preview with `--plan` to skip all changes.
+3. Attach with `dgcloud cpu --tunnel SECRET` or `dgcloud gpu --tunnel SECRET`. From a worker this attaches to that VM using its existing secret access, without SSH or Compute inventory. From a laptop this selects one running worker of that kind. It never creates or starts a VM, even inside a checkout. On the laptop, dgcloud uses the selected account and project, checks for a direct Secret Accessor grant on that secret, and adds it if missing. It waits for Google to confirm the binding before starting the installer. The grant persists after release and every VM sharing that worker service account can read the secret. Preview with `--plan` to skip all changes.
 
 ```sh
 dgcloud cpu --tunnel cpu-tunnel --plan

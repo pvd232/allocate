@@ -697,6 +697,84 @@ class ExampleInvocations(unittest.TestCase):
         ):
             self.effects[key].assert_not_called()
 
+    def test_worker_tunnel_uses_local_installer_without_compute_or_ssh(self):
+        self.cloud.account = self.cloud.service_account
+        secret = "bami-cpu-personal"
+        self.cloud.call.return_value = {
+            "permissions": ["secretmanager.versions.access"]
+        }
+        for kind, name in (
+            ("cpu", "allocate-cpu-123-45"),
+            ("gpu", "dgcloud-gpu-456-78"),
+        ):
+            self.effects["lifecycle.local_name"].return_value = name
+            fields = {
+                "instance/name": name,
+                "instance/id": "42",
+                "instance/service-accounts/default/email": self.cloud.account,
+                "project/project-id": self.cloud.project,
+                "project/numeric-project-id": "123",
+                "instance/attributes/allocate-owner": "a" * 32,
+            }
+            with (
+                patch(
+                    "dgcloud.metadata.read",
+                    side_effect=lambda path, fields=fields: (fields[path], ""),
+                ),
+                patch("dgcloud.progress.run_setup") as setup,
+            ):
+                self.cloud.call.reset_mock()
+                self.assertEqual(
+                    self.launch_json(kind, "--tunnel", secret, "--plan")["name"], name
+                )
+                self.cloud.call.assert_not_called()
+                setup.assert_not_called()
+                with (
+                    patch.object(sys, "argv", ["dgcloud", kind, "--tunnel", secret]),
+                    redirect_stdout(io.StringIO()) as out,
+                    redirect_stderr(io.StringIO()),
+                ):
+                    runpy.run_path(str(CLI), run_name="__main__")
+                self.assertIn("Tunnel ready", out.getvalue())
+                self.cloud.call.assert_called_once_with(
+                    f"https://secretmanager.googleapis.com/v1/projects/research-lab/secrets/{secret}:testIamPermissions",
+                    "POST",
+                    {"permissions": ["secretmanager.versions.access"]},
+                )
+                setup.assert_called_once()
+                self.assertEqual(setup.call_args.args[0][0], "flock")
+                self.assertEqual(
+                    setup.call_args.args[0][-3:],
+                    [
+                        "setup",
+                        f"projects/research-lab/secrets/{secret}/versions/latest",
+                        "42",
+                    ],
+                )
+                self.assertEqual(
+                    setup.call_args.kwargs["cwd"], Path.home() / "tools/dgcloud/dgcloud"
+                )
+                setup.reset_mock()
+                self.cloud.call.return_value = {}
+                with self.assertRaises(SystemExit):
+                    self.launch_json(kind, "--tunnel", secret)
+                self.cloud.call.return_value = {
+                    "permissions": ["secretmanager.versions.access"]
+                }
+                fields["project/project-id"] = "other-project"
+                with self.assertRaises(SystemExit):
+                    self.launch_json(kind, "--tunnel", secret)
+                setup.assert_not_called()
+        for key in (
+            "lifecycle.inventory",
+            "lifecycle.connection",
+            "pricing.placement",
+            "leases.admit",
+            "leases.release",
+            "worker.install",
+        ):
+            self.effects[key].assert_not_called()
+
     def test_attach_fails_closed(self):
         vm = self.running_tunnel_worker()
         for rows in (

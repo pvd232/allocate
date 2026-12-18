@@ -211,10 +211,10 @@ def prepare_tunnel(cloud, resource, *, vm=None, plan=False):
     return label
 
 
-def tunnel_command(resource, instance_id, *, stream=False):
+def tunnel_argv(resource, instance_id, *, stream=False):
     """Run one installer under a VM-local lock, including on older workers."""
     script = "-" if stream else "dgcloud/tunnel.py"
-    args = [
+    return [
         "flock",
         "-w",
         "120",
@@ -226,19 +226,20 @@ def tunnel_command(resource, instance_id, *, stream=False):
         resource,
         instance_id,
     ]
-    return shlex.join(args)
 
 
-def install_tunnel(host, resource, *, verbose=False):
-    """Send only the current installer to an existing worker over IAP."""
-    vm, ssh, flags = host
-    # From this directory Python resolves <stdin> beside the installed tunnel.py.
-    command = 'cd "$HOME/tools/dgcloud/dgcloud" && ' + tunnel_command(
-        resource, vm["id"], stream=True
-    )
+def install_tunnel(instance_id, resource, *, host=None, verbose=False):
+    """Use the current installer in the worker bundle, locally or over IAP."""
+    argv = tunnel_argv(resource, instance_id, stream=True)
+    # Python resolves <stdin> beside the worker's installed tunnel.py.
+    directory = Path.home() / "tools/dgcloud/dgcloud"
+    if host is not None:
+        _, ssh, flags = host
+        command = 'cd "$HOME/tools/dgcloud/dgcloud" && ' + shlex.join(argv)
+        argv = [*ssh, "--command=" + command, *flags]
     with (ROOT / "dgcloud/tunnel.py").open("rb") as script:
         progress.run_setup(
-            [*ssh, "--command=" + command, *flags], stdin=script, verbose=verbose
+            argv, stdin=script, verbose=verbose, cwd=directory if host is None else None
         )
 
 
@@ -458,7 +459,7 @@ def install(host, archive, source, *, cloud, seed, match, verbose=False, tunnel=
             + shlex.quote(source.bucket)
         )
     if tunnel:
-        command += " && " + tunnel_command(tunnel, vm["id"])
+        command += " && " + shlex.join(tunnel_argv(tunnel, vm["id"]))
     with archive.open("rb") as stream:
         return progress.run_setup(
             [*ssh, "--command=" + command, *flags],

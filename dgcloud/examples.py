@@ -224,7 +224,7 @@ EXAMPLES = {
         ("image --json", "Get the inventory as JSON"),
         ("image inspect .", "Explain which image this branch would use"),
         ("image build . --plan", "Preview a build without creating VMs"),
-        ("image prune", "Preview older images eligible for deletion"),
+        ("image prune --plan", "Preview older images eligible for deletion"),
     ],
     "image list": [
         ("image list", "Show image names and verification status"),
@@ -251,18 +251,18 @@ EXAMPLES = {
     ],
     "image delete": [
         (
-            f"image delete {nomenclature.IMAGE_NAME}",
+            f"image delete {nomenclature.IMAGE_NAME} --plan",
             "Preview removal by exact image name",
         ),
         (
-            f"image delete {nomenclature.IMAGE_NAME} --apply",
+            f"image delete {nomenclature.IMAGE_NAME}",
             "Permanently delete the named image",
         ),
     ],
     "image prune": [
-        ("image prune", "Preview older verified images"),
+        ("image prune --plan", "Preview older verified images"),
         (
-            "image prune --apply",
+            "image prune",
             "Delete older builds, keeping the newest verified image per family",
         ),
     ],

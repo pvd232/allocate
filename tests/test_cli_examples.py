@@ -444,7 +444,11 @@ class ExampleInvocations(unittest.TestCase):
             )
         else:
             self.fail(f"Missing dispatch check for {command}")
-        if "--apply" in words:
+        if (
+            command == "image"
+            and words[1:2] in (["delete"], ["prune"])
+            and "--plan" not in words
+        ):
             self.cloud.call.assert_called_once_with(
                 "/global/images/" + VALUES["IMAGE_NAME"], "DELETE"
             )

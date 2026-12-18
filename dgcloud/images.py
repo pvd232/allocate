@@ -45,13 +45,13 @@ def parser(group, *, region_name):
     )
     prune = command(
         "prune",
-        "Preview older verified CPU images",
+        "Delete older verified CPU images",
     )
-    delete = command("delete", "Preview removal by exact CPU image name")
+    delete = command("delete", "Delete a managed CPU image by exact name")
     delete.add_argument("name", help="Exact managed CPU image name")
     for sub in (prune, delete):
         sub.add_argument(
-            "--apply", action="store_true", help="Permanently delete the listed images"
+            "--plan", action="store_true", help="Preview without deleting images"
         )
 
 
@@ -136,7 +136,7 @@ def run(cloud, args):
         if not targets:
             print("No older verified images.")
         for item in targets:
-            if not args.apply:
+            if args.plan:
                 print(f"Would delete {item['name']}")
                 continue
             current = removals(project.inventory(cloud), name)
@@ -147,8 +147,6 @@ def run(cloud, args):
             if "error" in result:
                 raise RuntimeError(error_message(result["error"]))
             print(f"Deleted {item['name']}")
-        if targets and not args.apply:
-            print("Use --apply to delete.")
     elif args.action == "inspect":
         image = next((i for i in images if i["name"] == args.project), None)
         if not image:

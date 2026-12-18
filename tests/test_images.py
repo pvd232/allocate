@@ -324,7 +324,7 @@ class Images(unittest.TestCase):
         self.assertIn("pageToken=x%26y", c.call.call_args.args[0])
         with self.assertRaises(ValueError):
             images.removals([new], "demo")
-        args = argparse.Namespace(action="prune", apply=False)
+        args = argparse.Namespace(action="prune", plan=True)
         c = Mock()
         with patch.object(
             project,
@@ -332,19 +332,19 @@ class Images(unittest.TestCase):
             side_effect=[[new, old], [new, old], [new, {**old, "id": "different"}]],
         ):
             images.run(c, args)
-            args.apply = True
+            args.plan = False
             with self.assertRaises(RuntimeError):
                 images.run(c, args)
             c.call.assert_not_called()
 
-    def test_delete_requires_exact_name_confirmation_and_fresh_inventory(self):
+    def test_delete_requires_exact_name_and_fresh_inventory(self):
         image = seed()
         cloud = Mock()
         cloud.wait.return_value = {}
         with patch.object(project, "inventory", return_value=[image]) as inventory:
-            images.run(cloud, self.parse("delete", image["name"]))
+            images.run(cloud, self.parse("delete", image["name"], "--plan"))
             cloud.call.assert_not_called()
-            images.run(cloud, self.parse("delete", image["name"], "--apply"))
+            images.run(cloud, self.parse("delete", image["name"]))
             cloud.call.assert_called_once_with(
                 "/global/images/" + image["name"], "DELETE"
             )

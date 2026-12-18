@@ -25,6 +25,7 @@ from dgcloud import (
     accounts,
     buckets,
     config,
+    deploy_keys,
     gcp_setup,
     git_access,
     iap,
@@ -1222,6 +1223,9 @@ def launch(args, cloud, directory):
         if label:
             worker.check_tunnel(cloud, label, lease=lease)
         host = lifecycle.connection(cloud, lease)
+        if source and git_access._github_slug(source.origin):
+            deploy_keys.reap(cloud, lease)
+            deploy_keys.provision(host, lease, source.origin)
         messages = worker.install(
             host,
             archive,

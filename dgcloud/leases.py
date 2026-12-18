@@ -290,6 +290,11 @@ def release(cloud, name):
         ):
             progress.stage("Waiting for image disk removal")
         else:
+            if record.get("github_deploy_key"):
+                from . import deploy_keys
+
+                progress.stage("Revoking the worker GitHub deploy key")
+                deploy_keys.revoke(record)
             record["status"] = "released"
             save(record)
             return {

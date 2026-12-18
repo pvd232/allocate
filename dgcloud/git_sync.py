@@ -43,11 +43,19 @@ def _transport(repo, slug, *args):
             "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=6 "
             "-o UpdateHostKeys=no -o UserKnownHostsFile=" + shlex.quote(hosts.name)
         )
+        key = Path.home() / ".ssh/dgcloud-save"
+        if key.is_file():
+            env["GIT_SSH_COMMAND"] += (
+                " -o IdentitiesOnly=yes -o IdentityAgent=none -i "
+                + shlex.quote(str(key))
+            )
         url = f"git@github.com:{slug}.git"
         options = []
-        if not (
-            env.get("SSH_AUTH_SOCK") or os.environ.get("SSH_AUTH_SOCK")
-        ) and shutil.which("gh"):
+        if (
+            not key.is_file()
+            and not (env.get("SSH_AUTH_SOCK") or os.environ.get("SSH_AUTH_SOCK"))
+            and shutil.which("gh")
+        ):
             options = [
                 "-c",
                 "credential.helper=",

@@ -365,6 +365,7 @@ _MODULES = (
     "cli",
     "cloud",
     "config",
+    "deploy_keys",
     "environment",
     "examples",
     "gcp_setup",

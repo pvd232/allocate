@@ -84,8 +84,8 @@ With no GitHub match or no signed-in GitHub CLI, dgcloud looks for a local check
 ## What gets copied
 
 - dgcloud bundles one committed branch. Local edits and untracked files stay on the launching machine. Use `--branch BRANCH` to choose another committed branch. A shallow clone needs `git fetch --unshallow`.
-- A local repository can have no remote. For a private repository, use a signed-in GitHub CLI with Git access or a local checkout. The bundle includes the branch history. The worker receives the Git author identity and a credential-free origin when available. Credentials stay off the worker. Set up a separate, appropriately scoped credential if you need remote writes there.
-- `dgcloud doctor git --push` checks GitHub push permission for the configured account via the GitHub CLI. It sends no commits. GitHub authentication is optional for a local bundle.
+- A local repository can have no remote. For a private repository, use a signed-in GitHub CLI with Git access or a local checkout. The bundle includes the branch history. The worker receives the Git author identity and a credential-free origin when available. Your personal GitHub login stays on the launch computer. The worker gets its own repository deploy key for GitHub saves.
+- `dgcloud doctor git --push` checks GitHub push permission for the configured account via the GitHub CLI. It sends no commits. GitHub launches use your signed-in GitHub CLI account to manage deploy keys. Local bundles without a GitHub origin work independently.
 - A committed `pyproject.toml` and `uv.lock` enable locked installation. An exact CPU cache match tries offline installation first. A compatible image synchronizes changed dependencies directly.
 - With a supported project name and a committed `.python-version` alongside those files, `dgcloud cpu` builds and verifies a missing cache. Temporary VMs, disks and image storage incur charges. Preview with `dgcloud cpu --plan`. Use `--image ubuntu` to skip the cache, or set `image = "ubuntu"` under `[environment]`. Restores reuse existing caches and fall back to Ubuntu.
 - When only the Ubuntu 24.04 base changes, automatic selection can reuse a verified image for seven days from its original creation. The Python version, dependency files and build scripts must match. Run `dgcloud image build .` to refresh immediately against the latest Ubuntu base. Add `--with-tunnel` for a tunnel image.
@@ -271,7 +271,11 @@ After an account or project switch, dgcloud reads the checkout’s committed VIP
 
 **GitHub saves.** For a GitHub origin, each complete save commits eligible working files and VIPER pointers together on the current branch. This includes staged and unstaged edits. dgcloud verifies a recovery archive first, pushes without force and checks the exact branch commit on GitHub. A failed push, incomplete publication or partial save blocks normal release. The lease deadline still applies. A local project without a GitHub origin uses archive recovery alone.
 
-The timer uses the worker's GitHub credentials or an SSH agent you explicitly forward. Forwarding lasts for the SSH connection. A disconnected worker needs its own GitHub write access for immediate publication. While a push is pending, the timer retries it without reuploading unchanged work. Check the archive ID with `dgcloud save --status`. Use `dgcloud save --plan` to preview without committing or pushing.
+CPU and GPU launches with a GitHub origin generate an Ed25519 key on the worker. The launch computer registers the public key for write access to that one repository through `gh`. This requires deploy-key administration access. Anyone able to run commands as the worker user can push to that repository. The private key stays on the worker. Saves work after you disconnect.
+
+Release revokes the matching key. After a Spot reclamation or lease expiry, the next GitHub launch from the same computer, account and GCP project removes keys for workers whose VM and disk are gone. Run `dgcloud release VM_NAME` to reconcile an expired worker immediately. GitHub deploy keys have no built-in expiry.
+
+While a push is pending, the timer retries it without reuploading unchanged work. Check the archive ID with `dgcloud save --status`. Use `dgcloud save --plan` to preview without committing or pushing.
 
 From the same checkout on your laptop, release today's worker and resume on a fresh one tomorrow. Release saves first. Preview a snapshot with `dgcloud save cpu --plan`. To take an extra snapshot while you work, run `dgcloud save cpu` from the laptop or `dgcloud save` on the worker.
 

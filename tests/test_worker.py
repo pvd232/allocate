@@ -160,7 +160,7 @@ runpy.run_path("dgcloud/preempt.py", run_name="__main__")
         self.assertTrue(os.access(executable, os.X_OK))
         return home, result
 
-    def _recovery_client(self):
+    def _recovery_client(self, repository="b" * 32):
         """Attach a test worker identity and leave the upload command to the test."""
         client = self.enterContext(patch.object(preempt, "Cloud")).return_value
         account = "worker@example.invalid"
@@ -172,7 +172,8 @@ runpy.run_path("dgcloud/preempt.py", run_name="__main__")
             "project/numeric-project-id": "123",
             "instance/name": "allocate-cpu-1-2",
             "instance/attributes/allocate-owner": "a" * 32,
-            "instance/attributes/allocate-repository": "b" * 32,
+            "instance/attributes/allocate-repository": repository,
+            "instance/id": "42",
         }
         self.enterContext(
             patch.object(
@@ -438,6 +439,70 @@ class GitWorker(WorkerCase):
         with self.assertRaisesRegex(RuntimeError, "attached service account"):
             preempt.save_here()
         self.assertEqual(len(uploads), 1)
+
+    def test_autosave_switched_branch_and_spot_recovery(self):
+        origin = "https://github.com/example/demo.git"
+        client = self._recovery_client(restore.repository_id(origin, "demo", "main"))
+        git(self.repo, "remote", "add", "origin", origin)
+        source = self.repo / "file"
+        source.write_text("stashed on main")
+        git(self.repo, "stash", "push", "-q")
+        git(self.repo, "switch", "-qc", "dev/metrics")
+        source.write_text("pushed")
+        git(self.repo, "commit", "-qam", "published")
+        base = git(self.repo, "rev-parse", "HEAD")
+        git(self.repo, "update-ref", "refs/remotes/origin/dev/metrics", base)
+        source.write_text("unsaved")
+        archive = self.root / "saved.tar.gz"
+        real = subprocess.run
+        walls, keys = [], []
+
+        def dispatch(args, **kwargs):
+            if args[0] == "git":
+                return real(args, **kwargs)
+            if args[0] == "wall":
+                walls.append(args[1])
+            else:
+                self.assertEqual(args[:3], ["gcloud", "storage", "cp"])
+                archive.write_bytes(args[-2].read_bytes())
+                keys.append(args[-1].removeprefix("gs://original-bucket/"))
+                client.call.return_value = {
+                    "md5Hash": base64.b64encode(
+                        hashlib.md5(
+                            archive.read_bytes(), usedforsecurity=False
+                        ).digest()
+                    ).decode()
+                }
+            return subprocess.CompletedProcess(args, 0)
+
+        with (
+            patch.object(preempt.subprocess, "run", side_effect=dispatch),
+            redirect_stdout(io.StringIO()) as journal,
+        ):
+            preempt.save_here(automatic=True, instance_id="42")
+            preempt.rescue("demo")
+            client.call.side_effect = lambda *a: {}
+            preempt.rescue("demo")
+        self.assertEqual(len(walls), 3)
+        for key, wall in zip(keys[:2], walls[:2], strict=True):
+            self.assertTrue(
+                key.startswith(
+                    restore.prefix(
+                        "a" * 32,
+                        restore.repository_id(origin, "demo", "dev/metrics"),
+                        base,
+                    )
+                )
+            )
+            self.assertIn("Save ID: " + restore.recovery_id(key), wall)
+            self.assertIn(wall, journal.getvalue())
+        self.assertIn("failed", walls[-1])
+        self.assertNotIn(restore.recovery_id(keys[-1]), journal.getvalue())
+        with self.assertRaisesRegex(ValueError, "stashes"):
+            preempt.save_here()
+        git(self.repo, "restore", "file")
+        recovery.apply(self.repo, archive, base, dry_run=False)
+        self.assertEqual(source.read_text(), "unsaved")
 
     def test_upload_reports_only_known_permission_denials(self):
         client = self._recovery_client()

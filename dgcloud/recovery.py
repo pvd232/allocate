@@ -81,6 +81,26 @@ def _branch(repo):
     )
 
 
+def checkpoint_target(repo, launch_branch, revision):
+    """Use a known remote base for a switched branch without fetching at shutdown."""
+    branch = _branch(repo)
+    if branch == launch_branch:
+        return branch, "", revision
+    origin = (
+        _git(repo, "config", "--local", "--default", "", "--get", "remote.origin.url")
+        .decode()
+        .strip()
+    )
+    remote = "refs/remotes/origin/" + branch
+    if (
+        _git(repo, "for-each-ref", "--format=%(refname)", remote)
+        .splitlines()
+        .count(remote.encode())
+    ):
+        revision = _git(repo, "merge-base", "HEAD", remote).decode().strip()
+    return branch, origin, revision
+
+
 def has_other_work(repo):
     """Other worktrees and unmerged branches cannot travel in a branch snapshot."""
     trees = _git(repo, "worktree", "list", "--porcelain").splitlines()

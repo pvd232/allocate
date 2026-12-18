@@ -31,7 +31,14 @@ class Autosave(unittest.TestCase):
 
     def save(self, argv, *, check, timeout):
         self.assertEqual(
-            argv, [Path.home() / ".local/bin/dgcloud", "save", "--instance-id", "42"]
+            argv,
+            [
+                autosave.sys.executable,
+                "-IBu",
+                autosave.ROOT / "dgcloud/preempt.py",
+                "--checkpoint",
+                "42",
+            ],
         )
         self.assertTrue(check)
         self.assertTrue(0 < timeout <= 180)
@@ -50,6 +57,7 @@ class Autosave(unittest.TestCase):
             if len(self.attempts) == 1:
                 raise subprocess.CalledProcessError(1, "dgcloud save")
 
+        self.enterContext(patch.object(autosave.preempt, "notify"))
         self.command.side_effect = fail_first
         autosave.schedule("42", 4600, 3600)
         self.assertEqual(self.attempts, [2800, 4300])

@@ -64,6 +64,12 @@ class RestoreCLI(unittest.TestCase):
         self.settings.assert_not_called()
         self.run_restore.assert_not_called()
 
+    def test_all_outside_checkout(self):
+        self.repository.return_value = None
+        self.invoke("restore", "--all")
+        self.assertTrue(self.run_restore.call_args.args[2].all)
+        self.assertIsNone(self.run_restore.call_args.args[1])
+
     def test_reject_bare_restore(self):
         """Requesting a save must never silently provision an empty worker."""
         for kind in ("cpu", "gpu"):

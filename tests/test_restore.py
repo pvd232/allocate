@@ -84,6 +84,19 @@ class Discovery(WorkerCase):
         self.real_run = subprocess.run
         return patch.object(restore.subprocess, "run", side_effect=self.download)
 
+    def test_all_shows_bucket_and_only_this_owner_across_branches(self):
+        self.save()
+        self.pages.append([self.item(2, repo="c" * 32), self.item(3, owner="b" * 32)])
+        with (
+            patch.object(restore.buckets, "default", return_value="original-bucket"),
+            redirect_stdout(io.StringIO()) as out,
+        ):
+            restore.run(self.cloud, None, SimpleNamespace(all=True, json=False))
+        self.assertIn("gs://original-bucket/allocate/recovery/", out.getvalue())
+        for item in (self.pages[0][0], self.pages[1][0]):
+            self.assertIn(restore.recovery_id(item["name"]), out.getvalue())
+        self.assertNotIn(restore.recovery_id(self.pages[1][1]["name"]), out.getvalue())
+
     def test_project_quota(self):
         """Scope project metadata and permission reads to the selected project."""
         with patch.object(Cloud, "refresh"):

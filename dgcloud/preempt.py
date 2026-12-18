@@ -48,7 +48,23 @@ def wait():
             time.sleep(2)
 
 
-def backup(repo, revision, bucket, *, dry_run=False, captured=None, sources=None):
+def notify(message):
+    """Send the same checkpoint outcome to the journal and logged-in terminals."""
+    print(message, flush=True)
+    with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+        subprocess.run(["wall", message], check=False, timeout=2)
+
+
+def backup(
+    repo,
+    revision,
+    bucket,
+    *,
+    dry_run=False,
+    captured=None,
+    sources=None,
+    automatic=False,
+):
     """Verify the attached identity and bucket before creating an immutable archive."""
     cloud = Cloud()
     progress.stage("Checking the recovery bucket")
@@ -56,6 +72,14 @@ def backup(repo, revision, bucket, *, dry_run=False, captured=None, sources=None
     verify_bucket(bucket, cloud.call(STORAGE + "/" + bucket), project_number)
     owner = owner_id(cloud)
     repository, _ = metadata("instance/attributes/allocate-repository")
+    branch = (ROOT / "launch-branch").read_text().strip()
+    if automatic:
+        active, origin, revision = recovery.checkpoint_target(repo, branch, revision)
+        if active != branch:
+            if restore.repository_id(origin, repo.name, branch) != repository:
+                raise ValueError("Checkout origin differs from the launch repository")
+            branch = active
+            repository = restore.repository_id(origin, repo.name, branch)
     with tempfile.TemporaryDirectory(dir=Path.home()) as tmp:
         directory = Path(tmp)
         progress.stage("Collecting Git changes and VIPER pointers")
@@ -63,7 +87,7 @@ def backup(repo, revision, bucket, *, dry_run=False, captured=None, sources=None
             repo, revision, directory, captured=captured, sources=sources
         )
         info = json.loads((directory / "revision.json").read_text())
-        if info["branch"] != (ROOT / "launch-branch").read_text().strip():
+        if info["branch"] != branch:
             raise ValueError("Switch back to the launch branch before saving.")
         counts = restore.counts(info)
         if dry_run:
@@ -112,7 +136,11 @@ def backup(repo, revision, bucket, *, dry_run=False, captured=None, sources=None
             ).decode()
         ):
             raise RuntimeError(f"Could not verify {target}")
-    result = f"saved · {restore.recovery_id(key)} · {counts} · gs://{bucket}"
+    ident = restore.recovery_id(key)
+    if automatic:
+        status = "Partial autosave" if info.get("skipped", 0) != 0 else "Autosave"
+        notify(f"{status} verified. Save ID: {ident} (current branch only).")
+    result = f"saved · {ident} · {counts} · gs://{bucket}"
     return f"partial · {result}" if info.get("skipped", 0) != 0 else result
 
 
@@ -188,7 +216,7 @@ def publications(repo, *, dry_run=False):
     return result.stdout.strip()
 
 
-def save_project(project, *, dry_run=False, spot=False):
+def save_project(project, *, dry_run=False, automatic=False):
     """The same project snapshot for manual save, release and preemption."""
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}", project):
         raise ValueError("Invalid launch project")
@@ -236,8 +264,8 @@ def save_project(project, *, dry_run=False, spot=False):
             "The launch commit has no VIPER GCS destination. Copy your work before "
             "running dgcloud release with --no-save."
         )
-    # Spot preemption allows a single pass before shutdown.
-    before = None if spot else recovery_inputs(repo)
+    # A checkpoint preserves the active branch even when stashes block release.
+    before = None if automatic else recovery_inputs(repo)
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         uploads = pool.submit(publications, repo, dry_run=dry_run)
         saved = backup(
@@ -245,6 +273,7 @@ def save_project(project, *, dry_run=False, spot=False):
             rev,
             name,
             dry_run=dry_run,
+            automatic=automatic,
             captured=before[0] if before else None,
             sources=before[2] if before else None,
         )
@@ -252,7 +281,7 @@ def save_project(project, *, dry_run=False, spot=False):
             progress.stage("Checking VIPER publications")
             result = uploads.result()
         except (RuntimeError, OSError, subprocess.SubprocessError) as error:
-            if spot:
+            if automatic:
                 print(f"VIPER publication check failed. {error}", file=sys.stderr)
                 return saved
             raise RuntimeError(f"{saved} · {error}") from error
@@ -267,7 +296,7 @@ def save_project(project, *, dry_run=False, spot=False):
     return f"{saved} · {result}" if result else saved
 
 
-def save_here(*, dry_run=False, instance_id=None):
+def save_here(*, dry_run=False, instance_id=None, automatic=False):
     """Verify the remote VM and recover only its recorded launch checkout."""
     if instance_id and metadata("instance/id")[0] != instance_id:
         raise RuntimeError("VM identity changed")
@@ -281,7 +310,7 @@ def save_here(*, dry_run=False, instance_id=None):
         ):
             raise RuntimeError("Found a checkout without a configured launch project")
         return "skipped · no project"
-    return save_project(project, dry_run=dry_run)
+    return save_project(project, dry_run=dry_run, automatic=automatic)
 
 
 def rescue(project):
@@ -289,6 +318,7 @@ def rescue(project):
     repo = Path.home() / "projects" / project
     hook = Path.home() / ".config/dgcloud/on-preempt"
     work = []
+    checkpoint = None
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         if hook.is_file() and os.access(hook, os.X_OK):
             work.append(
@@ -301,9 +331,14 @@ def rescue(project):
                 )
             )
         if project:
-            work.append(pool.submit(save_project, project, spot=True))
+            checkpoint = pool.submit(save_project, project, automatic=True)
+            work.append(checkpoint)
         for task in concurrent.futures.as_completed(work):
             if error := task.exception():
+                if task is checkpoint:
+                    notify(
+                        "Spot autosave failed. Check dgcloud restore --all for earlier saves."
+                    )
                 print("Preemption cleanup failed:", error, file=sys.stderr)
             elif isinstance(task.result(), str):
                 print(task.result())
@@ -318,15 +353,21 @@ if __name__ == "__main__":
         sys.exit(0)
     if sys.argv[1:] in (["--retry-failed"], ["--check-publications"]):
         sys.exit(retry_failed(sys.argv[1] == "--check-publications"))
+    if len(sys.argv) == 3 and sys.argv[1] == "--checkpoint":
+        print(save_here(instance_id=sys.argv[2], automatic=True), flush=True)
+        sys.exit(0)
     wait()
     print("Spot preemption notice received")
     # Leave a margin for shutdown and a late metadata response.
     signal.signal(signal.SIGALRM, lambda *_: os._exit(0))
     signal.alarm(105)
-    with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-        subprocess.run(
-            ["wall", "Spot VM is being reclaimed. Save your work now."],
-            check=False,
-            timeout=2,
+    project = sys.argv[1] if len(sys.argv) > 1 else ""
+    notify(
+        "Spot VM is being reclaimed. "
+        + (
+            "Saving current branch. Check dgcloud restore --all after disconnect."
+            if project
+            else "No project configured."
         )
-    rescue(sys.argv[1] if len(sys.argv) > 1 else "")
+    )
+    rescue(project)

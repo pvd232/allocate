@@ -503,6 +503,7 @@ def parse_cli(argv):
             ),
         )
         if action == "save":
+            p.epilog = "Check save IDs and recovery bucket with dgcloud restore --all."
             p.add_argument(
                 "--plan",
                 action="store_true",
@@ -548,7 +549,7 @@ def parse_cli(argv):
     )
     p = command(
         "restore",
-        help="Restore saved work in the current checkout",
+        help="List recovery bucket saves (--all) or restore a save",
         description=(
             "Restore commits, tracked edits and VIPER pointers in a clean checkout. "
             "Use dgcloud cpu --restore or dgcloud gpu --restore --duration 4h to resume on a new worker."
@@ -560,6 +561,11 @@ def parse_cli(argv):
         help="Save ID from --list (default: latest compatible save)",
     )
     mode = p.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--all",
+        action="store_true",
+        help="Show the default recovery bucket and your save IDs across all branches, without a checkout",
+    )
     mode.add_argument(
         "--list", action="store_true", help="List saves for the current branch"
     )
@@ -763,9 +769,9 @@ def dispatch(cli, args):
         args.project = project = git_access.github_project(project)
     repo = None if getattr(args, "bare", False) else onboarding.repository(project)
     if args.kind == "restore":
-        if args.list and args.selector is not None:
+        if (args.list or args.all) and args.selector is not None:
             cli.error("Use --list to find a save, then run dgcloud restore ID")
-        if repo is None:
+        if repo is None and not args.all:
             cli.error("Run dgcloud restore inside a Git checkout")
         if args.selector is None:
             args.selector = "latest"

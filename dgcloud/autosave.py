@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if not __package__:
     sys.path.insert(0, str(ROOT))
 
-from dgcloud import leases, lifecycle, metadata
+from dgcloud import leases, lifecycle, metadata, preempt
 from dgcloud.cloud import Cloud
 
 
@@ -45,11 +45,20 @@ def schedule(ident, deadline, duration):
         print(f"Running dgcloud save · {minutes} min checkpoint", flush=True)
         try:
             subprocess.run(
-                [Path.home() / ".local/bin/dgcloud", "save", "--instance-id", ident],
+                [
+                    sys.executable,
+                    "-IBu",
+                    ROOT / "dgcloud/preempt.py",
+                    "--checkpoint",
+                    ident,
+                ],
                 check=True,
                 timeout=min(180, remaining),
             )
         except (OSError, subprocess.SubprocessError) as error:
+            preempt.notify(
+                "Scheduled autosave failed. Check dgcloud restore --all for earlier saves."
+            )
             print(f"Save failed · {minutes} min checkpoint · {error}", file=sys.stderr)
 
 

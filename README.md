@@ -226,12 +226,13 @@ dgcloud cpu --restore --spot --duration 8h
 `--restore` picks the newest save for your cloud account, project, repository, branch and launch commit. It also works on a GPU. To bring the changes back to a clean local checkout, run `dgcloud restore`. Preview the result or select a particular save with its ID.
 
 ```sh
+dgcloud restore --all
 dgcloud restore --list
 dgcloud restore --plan
 dgcloud restore
 ```
 
-The project worker runs `dgcloud save` **30 minutes and 5 minutes before lease expiry**, even while your laptop is offline. An earlier failure leaves the second attempt scheduled. Check `dgcloud restore --list` for completed uploads.
+The project worker automatically saves the active branch **30 minutes and 5 minutes before lease expiry**, even while your laptop is offline. An earlier failure leaves the second attempt scheduled. Spot reclamation triggers another attempt. After upload verification the worker broadcasts the save ID to connected terminals. If SSH closes first, check `dgcloud restore --all`. Stashes and other branches require separate backups.
 
 Recovery keeps unpublished commits on the launch branch, staged and unstaged edits, eligible untracked source files and VIPER pointers. New source files restore as untracked. A skipped file leaves the rest of the save intact. Check `dgcloud save --plan` on the worker for counts. A partial save prevents automatic deletion by `dgcloud release`. Lease expiry still deletes the VM.
 

@@ -1,12 +1,13 @@
 # Recover a workspace
 
-Use a committed VIPER GCS destination and keep the original launch branch available. A normal launch always starts from Git. Add `--restore` to resume saved work before Python dependencies are installed.
+The CLI uses your account and project’s default bucket or a verified project destination. Keep the saved branch and base commit available. A normal launch always starts from Git. Add `--restore` to resume saved work before Python dependencies are installed.
 
 | Goal | Command |
 | --- | --- |
 | Check what a running worker can save | `dgcloud save cpu --plan` |
 | Take a snapshot from that worker | `dgcloud save` |
 | Save and retire from the launch computer | `dgcloud release cpu` |
+| Show the default recovery bucket and your save IDs from any directory | `dgcloud restore --all` |
 | Find saves on the current branch | `dgcloud restore --list` |
 | Preview changes in a clean local checkout | `dgcloud restore --plan` |
 | Recover a specific save locally | `dgcloud restore 70c85efa29ad` |
@@ -17,9 +18,11 @@ Replace the example ID with one from your list. The default is the latest save f
 
 ## Scheduled saves
 
-CPU and GPU workers with a committed VIPER GCS bucket run `dgcloud save` at 30 and 5 minutes before expiry. The worker reads its own Google Cloud deadline at each boot, including after `dgcloud start` or a runtime update. A boot with less than 30 minutes of runtime skips the first checkpoint. If setup finishes late, the worker runs the latest applicable checkpoint immediately while time remains.
+CPU and GPU project workers with a recovery bucket save the active branch at 30 and 5 minutes before expiry. The worker reads its own Google Cloud deadline at each boot, including after `dgcloud start` or a runtime update. A boot with less than 30 minutes of runtime skips the first checkpoint. If setup finishes late, the worker runs the latest applicable checkpoint immediately while time remains.
 
 Check the launch receipt for **Automatic saves**. On the VM, use `sudo journalctl -u dgcloud-autosave.service` for attempts, save IDs and errors. The service retries inventory lookup if it fails. Each checkpoint runs once per deadline. A failed save leaves later checkpoints in place and the VM still expires on schedule. The separate Spot preemption watcher remains active.
+
+After upload verification, scheduled and Spot saves broadcast the ID to logged-in terminals. If SSH closes first, run `dgcloud restore --all` on the launch computer. For a custom destination use `dgcloud restore --list` from the checkout. On a switched branch the worker checks the origin against launch metadata and uses the common ancestor with the remote branch as the base when available. Otherwise it requires the launch commit as an ancestor. Stashes and other branches are excluded. Manual release still requires the original branch.
 
 ## What survives
 

@@ -24,6 +24,9 @@ class Preemption(WorkerCase):
         def upload(args, **kwargs):
             if args[0] == "git":
                 return run(args, **kwargs)
+            if args[0] == "wall":
+                self.assertIn("Save ID:", args[1])
+                return subprocess.CompletedProcess(args, 0)
             self.assertEqual(args[:3], ["gcloud", "storage", "cp"])
             data = args[-2].read_bytes()
             archive.write_bytes(data)

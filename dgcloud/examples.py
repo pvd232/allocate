@@ -157,6 +157,10 @@ EXAMPLES = {
         ("save cpu gpu", "Save both worker types"),
     ],
     "restore": [
+        (
+            "restore --all",
+            "Show your default recovery bucket and save IDs from any directory",
+        ),
         ("restore --list", "Find save IDs for this branch"),
         ("restore --plan", "Check the latest compatible save"),
         ("restore", "Resume work in this checkout"),

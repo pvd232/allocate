@@ -91,13 +91,19 @@ def recovery_id(key):
 
 def discover(cloud, source, *, all_revisions=False):
     """Return newest saves first, with the generation needed for an exact read."""
-    bucket = buckets.select(cloud, source.bucket)
+    bucket = buckets.select(cloud, source.bucket) if source else buckets.default(cloud)
+    return _rows(cloud, bucket, source, all_revisions)
+
+
+def _rows(cloud, bucket, source, all_revisions):
     number = project.project_number(cloud)
     url = f"{project.STORAGE}/{bucket}"
     project.verify_bucket(bucket, cloud.call(url), number)
-    scope = prefix(
-        ownership.owner_id(cloud),
-        repository_id(source.origin, source.name, source.branch),
+    owner = ownership.owner_id(cloud)
+    scope = (
+        prefix(owner, repository_id(source.origin, source.name, source.branch))
+        if source
+        else f"allocate/recovery/{owner}/"
     )
     query = {
         "prefix": scope if all_revisions else scope + source.revision + "/",
@@ -110,7 +116,12 @@ def discover(cloud, source, *, all_revisions=False):
             key = item["name"]
             if not key.startswith(query["prefix"]):
                 continue
-            match = _OBJECT.fullmatch(key[len(scope) :])
+            suffix = key[len(scope) :]
+            if not source:
+                repository, _, suffix = suffix.partition("/")
+                if not re.fullmatch(_ID, repository):
+                    continue
+            match = _OBJECT.fullmatch(suffix)
             if not match:
                 continue
             stamp = match["stamp"]
@@ -118,7 +129,7 @@ def discover(cloud, source, *, all_revisions=False):
                 {
                     "id": recovery_id(key),
                     "base": match["base"],
-                    "compatible": match["base"] == source.revision,
+                    "compatible": bool(source and match["base"] == source.revision),
                     "worker": match["worker"],
                     "saved": dt.datetime.fromtimestamp(
                         int(stamp[:10]), dt.UTC
@@ -211,18 +222,28 @@ def run(cloud, repo, args):
 
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
-        source = worker.prepare(repo, None, directory, bundle=False)
-        if args.list:
-            rows = discover(cloud, source, all_revisions=True)
+        wide = getattr(args, "all", False)
+        source = None if wide else worker.prepare(repo, None, directory, bundle=False)
+        if wide or args.list:
+            bucket = (
+                buckets.default(cloud) if wide else buckets.select(cloud, source.bucket)
+            )
+            rows = _rows(cloud, bucket, source, True)
             if args.json:
                 print(json.dumps(rows))
-            elif not rows:
-                print(f"No saves found for {source.name} on {source.branch}.")
+                return
+            print(f"Recovery bucket  gs://{bucket}/allocate/recovery/")
+            if not rows:
+                print(
+                    "No saves found."
+                    if wide
+                    else f"No saves found for {source.name} on {source.branch}."
+                )
             else:
-                print("Save          Saved (UTC)       Launch commit  Worker")
+                print("Save ID       Saved (UTC)       Base commit    Worker")
                 for row in rows:
                     when = row["saved"][:16].replace("T", " ")
-                    note = "" if row["compatible"] else " · different commit"
+                    note = "" if wide or row["compatible"] else " · different commit"
                     print(
                         f"{row['id']}  {when}  {row['base'][:12]}   {row['worker']}{note}"
                     )

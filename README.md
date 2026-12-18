@@ -331,3 +331,23 @@ Git commit. The launch host fetches that commit from the same GitHub owner's
 `viper` repository. CPU and GPU workers install it at `~/projects/viper` before
 locked sync. Existing compatible images remain usable. A cache miss uses Ubuntu
 because a manifest-only image builder lacks the sibling source.
+
+### Turnkey project setup
+
+For BAMI, run `dgcloud cpu bami` with read access to the configured GCS
+workspace. The worker installs the pinned adjacent VIPER checkout and locked
+Python dependencies. It then installs the Lean release from each repository's
+`lean/lean-toolchain` and builds the Lake targets in `[tool.dgcloud]`
+(`lean-targets` and `viper-lean-targets`). The two release pins must agree.
+
+With `hydrate = true`, fresh launches and restores populate the VIPER cache.
+Each digest in `.viper/pointers/required.sha256` must have a matching version
+pin and a verified cloud copy. Allow about 24 GB for BAMI payloads.
+The `[tool.dgcloud.inputs]` table maps filenames to SHA-256 digests under
+the workspace's `inputs/` or `blobs/` prefix. A conflicting local file stops
+setup. New shells export `BAMI_PORTABLE_INPUTS` and `ORIGINAL`.
+
+For automatic remote extension installation in Antigravity IDE, install Lean 4
+locally and include `leanprover.lean4` alongside `ms-python.python` in
+`remote.defaultExtensionsIfInstalledLocally`. The editor installs extensions
+on connection.

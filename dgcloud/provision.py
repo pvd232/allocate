@@ -1,0 +1,121 @@
+"""Install project-selected Lean targets and immutable workspace inputs."""
+
+import hashlib
+import os
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+import tomllib
+from pathlib import Path
+
+
+def install_lean(root, config):
+    builds = []
+    pins = set()
+    for repo, key in ((root.parent / "viper", "viper-lean-targets"), (root, "lean-targets")):
+        targets = config.get(key, [])
+        if not targets:
+            continue
+        if not isinstance(targets, list) or any(
+            not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.]*", target) for target in targets
+        ):
+            raise ValueError(f"Invalid Lake targets in {key}")
+        directory = repo / "lean"
+        pins.add((directory / "lean-toolchain").read_text().strip())
+        builds.append((directory, targets))
+    if not builds:
+        return
+    pin = next(iter(pins))
+    if len(pins) != 1 or not re.fullmatch(r"leanprover/lean4:v\d+\.\d+\.\d+", pin):
+        raise ValueError("Expected matching Lean release pins")
+    script = Path(__file__).parent / "scripts/install_lean.sh"
+    subprocess.run(["bash", script, pin], check=True)
+    os.environ["PATH"] = f"{Path.home()}/.elan/bin:" + os.environ["PATH"]
+    for directory, targets in builds:
+        print(f"Building {directory} with {pin}")
+        subprocess.run(["lake", "build", *targets], cwd=directory, check=True)
+
+
+def inputs(bucket, prefix, owner, workspace):
+    from google.api_core.exceptions import NotFound
+    from google.cloud import storage
+
+    config = tomllib.loads(Path("pyproject.toml").read_text())["tool"]["dgcloud"]
+    directory = Path.cwd() / "inputs"
+    if directory.is_symlink():
+        raise ValueError("Expected a regular inputs directory")
+    directory.mkdir(exist_ok=True)
+    remote = storage.Client().bucket(bucket)
+    base = f"{prefix}/{owner}/{workspace}"
+    for name, digest in config["inputs"].items():
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name) or not re.fullmatch(
+            r"[0-9a-f]{64}", digest
+        ):
+            raise ValueError(f"Invalid project input {name}")
+        path = directory / name
+        if path.is_symlink():
+            raise ValueError(f"Expected a regular file at {path}")
+        if path.exists():
+            with path.open("rb") as stream:
+                if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+                    raise ValueError(f"Existing input differs from pin at {path}")
+            continue
+        print(f"Fetching {name}")
+        with tempfile.NamedTemporaryFile(dir=directory) as stream:
+            try:
+                remote.blob(f"{base}/inputs/{digest}").download_to_file(stream)
+            except NotFound:
+                stream.seek(0)
+                stream.truncate()
+                remote.blob(f"{base}/blobs/{digest}").download_to_file(stream)
+            stream.seek(0)
+            if hashlib.file_digest(stream.file, "sha256").hexdigest() != digest:
+                raise ValueError(f"SHA-256 mismatch for {name}")
+            os.link(stream.name, path)
+
+
+def shell_settings(root, config):
+    lines = []
+    if config.get("lean-targets") or config.get("viper-lean-targets"):
+        lines.append('case ":$PATH:" in *":$HOME/.elan/bin:"*) ;; *) export PATH="$HOME/.elan/bin:$PATH" ;; esac')
+    if root.name == "bami" and "diagnostics.bin" in config.get("inputs", {}):
+        lines.append("export BAMI_PORTABLE_INPUTS=" + shlex.quote(str(root / "inputs")))
+        lines.append('export ORIGINAL="$BAMI_PORTABLE_INPUTS/diagnostics.bin"')
+    if lines:
+        for name in (".profile", ".bashrc"):
+            path = Path.home() / name
+            current = path.read_text() if path.exists() else ""
+            with path.open("a") as stream:
+                for line in lines:
+                    if line not in current.splitlines():
+                        stream.write("\n" + line + "\n")
+
+
+def provision(revision, bucket):
+    root = Path.cwd()
+    here = Path(__file__).resolve().parent
+    sys.path.insert(0, str(here))
+    import environment
+
+    config = environment._manifest(root, revision, "pyproject.toml").get("tool", {}).get("dgcloud", {})
+    install_lean(root, config)
+    hydrate = config.get("hydrate", False)
+    restore = (here.parent / "recovery.tar.gz").is_file()
+    if hydrate or restore or config.get("inputs"):
+        command = environment.artifact_command(root, revision, bucket)
+        if (hydrate or config.get("inputs")) and not command:
+            raise ValueError("Provisioning requires a VIPER cloud workspace")
+        if hydrate or restore:
+            environment.fetch_artifacts(root, command)
+        if config.get("inputs"):
+            subprocess.run([command[0], "-IBu", __file__, "--inputs", *command[-4:]], check=True)
+    shell_settings(root, config)
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "--inputs":
+        inputs(*sys.argv[2:])
+    else:
+        provision(*sys.argv[1:])

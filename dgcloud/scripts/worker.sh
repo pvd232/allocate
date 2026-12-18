@@ -113,9 +113,7 @@ if [[ -f uv.lock && -f pyproject.toml ]]; then
 else
     python3 -IB "$infra/dgcloud/environment.py"
 fi
-if [[ -f $infra/recovery.tar.gz ]]; then
-    python3 -IB "$infra/dgcloud/environment.py" --fetch "$revision" "$bucket"
-fi
+python3 -IBu "$infra/dgcloud/provision.py" "$revision" "$bucket"
 fi
 
 if [[ -n $bucket ]]; then

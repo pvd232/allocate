@@ -385,6 +385,7 @@ _MODULES = (
     "pricing",
     "progress",
     "project",
+    "provision",
     "receipt",
     "recovery",
     "restore",
@@ -400,6 +401,7 @@ def tools():
     scripts = (
         *project.RECIPE,
         *project.TUNNEL_RECIPE,
+        "install_lean.sh",
         "sync_environment.sh",
         "worker.sh",
     )
@@ -525,9 +527,12 @@ def install(
         )
     if tunnel:
         command += " && " + shlex.join(tunnel_argv(tunnel, vm["id"]))
+    manifest = source.manifests.get("pyproject.toml") if source else None
+    options = tomllib.loads(manifest.decode()).get("tool", {}).get("dgcloud", {}) if manifest else {}
     with archive.open("rb") as stream:
         return progress.run_setup(
             [*ssh, "--command=" + command, *flags],
             stdin=stream,
+            timeout=3600 if options.get("hydrate") else 1200,
             verbose=verbose,
         )

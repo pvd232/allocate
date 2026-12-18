@@ -248,6 +248,14 @@ def import_copies(bucket, prefix, owner, workspace):
         for path in (root / ".viper/pointers/versions").glob("*.sha256")
         if re.fullmatch("[0-9a-f]{64}", path.stem) and path.resolve() == path
     }
+    config = _manifest(root, "HEAD", "pyproject.toml").get("tool", {}).get("dgcloud", {})
+    hydrate = config.get("hydrate") is True
+    required = set()
+    manifest = root / ".viper/pointers/required.sha256"
+    if hydrate and manifest.is_file():
+        required = set(manifest.read_text().splitlines())
+        if not required or required - pointers.keys():
+            raise ValueError("Missing or invalid required VIPER version pins")
     count = 0
     print(f"Fetching VIPER artifacts · {owner}/{workspace}")
     for key in cloud.provider.iter_discovery(destination, "snapshots"):
@@ -263,10 +271,16 @@ def import_copies(bucket, prefix, owner, workspace):
         pointer = pointers.pop(digest, None)
         if pointer and not cloud.matches_copy_version(copy, pointer.read_text().strip()):
             raise ValueError(f"VIPER snapshot differs from restored pointer {digest}")
-        import_publication_copies([copy], root=root, targets=(target,))
+        if hydrate:
+            import_publication_copies([copy], root=root, targets=(target,), hydrate=True)
+        else:
+            import_publication_copies([copy], root=root, targets=(target,))
         count += 1
+    if hydrate and (not count or required.intersection(pointers)):
+        missing = sorted(required.intersection(pointers))
+        raise RuntimeError(f"Incomplete VIPER workspace, fetched {count}, missing {missing}")
     print(f"VIPER · {count} snapshots restored")
-    if pointers:
+    if pointers and not required:
         print(f"Warning: {len(pointers)} VIPER pointers unavailable in this workspace")
 
 

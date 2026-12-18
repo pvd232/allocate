@@ -803,7 +803,7 @@ def local_name():
     return name
 
 
-def save_one(cloud, vm, *, dry_run=False):
+def save_one(cloud, vm, *, dry_run=False, mode=None):
     """Contact an exact running instance while preserving the user's SSH aliases."""
     from .preempt import save_here
 
@@ -818,6 +818,8 @@ def save_one(cloud, vm, *, dry_run=False):
     if not ident.isdigit():
         raise ValueError("Expected a numeric VM ID")
     if name == local_name():
+        if mode:
+            return save_notifications(mode, ident)
         return save_here(dry_run=dry_run, instance_id=ident)
     ssh, flags = ssh_route(cloud, vm)
     command = (
@@ -825,6 +827,8 @@ def save_one(cloud, vm, *, dry_run=False):
         f'exec "$HOME/.local/bin/dgcloud" save --instance-id {ident}'
         + (" --plan" if dry_run else "")
     )
+    if mode:
+        command += " --" + mode
     result = subprocess.run(
         [*ssh, "--verbosity=error", "--command=" + command, *flags],
         stdin=subprocess.DEVNULL,
@@ -839,6 +843,8 @@ def save_one(cloud, vm, *, dry_run=False):
             error[-1][:500] if error else f"Unable to save {name} via IAP"
         )
     message = result.stdout.strip()
+    if mode and message.startswith("Periodic saves"):
+        return message
     if message not in (
         "skipped · no project",
         "skipped · clean checkout",
@@ -849,11 +855,40 @@ def save_one(cloud, vm, *, dry_run=False):
     return message
 
 
-def save(targets, *, dry_run=False, instance_id=None, cloud=None):
+def save_notifications(mode, instance_id=None):
+    """Apply a persistent preference to this worker without taking a snapshot."""
+    from .preempt import launch_root
+    from .restore import recovery_id
+
+    if instance_id and metadata.read("instance/id")[0] != instance_id:
+        raise RuntimeError("VM identity changed")
+    root = launch_root()
+    if not (root / "launch-bucket").is_file():
+        raise RuntimeError("No scheduled saves configured for this worker")
+    marker = root / "watch-saves"
+    if mode == "watch":
+        marker.touch()
+    elif mode == "hush":
+        marker.unlink(missing_ok=True)
+    setting = "on" if marker.is_file() else "off"
+    message = f"Periodic saves every 5 minutes · notifications {setting}"
+    if mode == "status":
+        try:
+            _, key, _ = (root / "last-checkpoint").read_text().splitlines()
+        except (FileNotFoundError, ValueError):
+            return message + " · no verified autosave yet"
+        message += f" · Save ID: {recovery_id(key)}"
+    return message
+
+
+def save(targets, *, dry_run=False, instance_id=None, cloud=None, mode=None):
     """Save local work directly or route remote saves through the selected client."""
     from .preempt import save_here
 
     here = local_name()
+    if mode and not targets and here:
+        print(save_notifications(mode, instance_id))
+        return
     if instance_id:
         if not here or not instance_id.isdigit():
             raise ValueError("A remote save requires a dgcloud VM and its numeric ID")
@@ -871,7 +906,12 @@ def save(targets, *, dry_run=False, instance_id=None, cloud=None):
             print(f"{label}  skipped · {vm['status'].lower()}")
             continue
         try:
-            print(f"{label}  {save_one(cloud, vm, dry_run=dry_run)}", flush=True)
+            result = (
+                save_one(cloud, vm, mode=mode)
+                if mode
+                else save_one(cloud, vm, dry_run=dry_run)
+            )
+            print(f"{label}  {result}", flush=True)
         except ERRORS as error:
             print(f"{label}  {error}", file=sys.stderr, flush=True)
             failed = True

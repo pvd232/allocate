@@ -41,6 +41,20 @@ def _managed(cloud, info):
     return labels(cloud).items() <= info.get("labels", {}).items()
 
 
+def expire_saves(cloud, info):
+    """Expire only the selected principal's recovery objects, preserving other rules."""
+    prefix = f"allocate/recovery/{ownership.owner_id(cloud)}/"
+    rule = {
+        "action": {"type": "Delete"},
+        "condition": {"age": 30, "matchesPrefix": [prefix]},
+    }
+    existing = info.get("lifecycle", {}).get("rule", [])
+    if rule in existing:
+        return info
+    url = f"{project.STORAGE}/{info['name']}?ifMetagenerationMatch={int(info['metageneration'])}"
+    return cloud.call(url, "PATCH", {"lifecycle": {"rule": [*existing, rule]}})
+
+
 def ensure(cloud, name, *, create=True):
     """Grant access only on a verified dgcloud bucket, preserving other bindings."""
     if not valid_bucket_name(name):
@@ -74,7 +88,7 @@ def ensure(cloud, name, *, create=True):
         if not policy.get("etag"):
             raise ValueError("Missing bucket policy version")
         cloud.call(url + "/iam", "PUT", policy)
-    return info
+    return expire_saves(cloud, info)
 
 
 def parser(group):

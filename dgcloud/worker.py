@@ -428,7 +428,18 @@ def package(directory, source=None):
     return output
 
 
-def install(host, archive, source, *, cloud, seed, match, verbose=False, tunnel=None):
+def install(
+    host,
+    archive,
+    source,
+    *,
+    cloud,
+    seed,
+    match,
+    verbose=False,
+    tunnel=None,
+    bare_bucket=None,
+):
     """Install the payload via IAP using the VM's attached identity for nested work."""
     vm, ssh, flags = host
     args = [config.render_for_worker(cloud.settings), vm["model"], str(int(seed))]
@@ -443,6 +454,8 @@ def install(host, archive, source, *, cloud, seed, match, verbose=False, tunnel=
             match,
             source.bucket or "",
         ]
+    elif bare_bucket:
+        args += ["", bare_bucket]
     command = (
         f'set -eu; test "$(hostname -s)" = {shlex.quote(vm["name"])}; '
         'umask 077; mkdir -p "$HOME/tools"; mkdir "$HOME/tools/dgcloud"; '
@@ -453,10 +466,11 @@ def install(host, archive, source, *, cloud, seed, match, verbose=False, tunnel=
     progress.stage(
         "Installing worker tools and project" if source else "Installing worker tools"
     )
-    if source and source.bucket:
+    bucket = source.bucket if source else bare_bucket
+    if bucket:
         command += (
             " && /usr/bin/python3 -IB dgcloud/preempt.py --check-bucket "
-            + shlex.quote(source.bucket)
+            + shlex.quote(bucket)
         )
     if tunnel:
         command += " && " + shlex.join(tunnel_argv(tunnel, vm["id"]))

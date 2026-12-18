@@ -18,11 +18,15 @@ Replace the example ID with one from your list. The default is the latest save f
 
 ## Scheduled saves
 
-CPU and GPU project workers with a recovery bucket save the active branch at 30 and 5 minutes before expiry. The worker reads its own Google Cloud deadline at each boot, including after `dgcloud start` or a runtime update. A boot with less than 30 minutes of runtime skips the first checkpoint. If setup finishes late, the worker runs the latest applicable checkpoint immediately while time remains.
+CPU and GPU project workers check the active branch on service start, every five minutes from boot and one minute before lease expiry. A Spot notice triggers an independent emergency check. Scheduled saves use the bundled runtime even if you reinstall the CLI with uv. The worker checks the previous object and its checksum before skipping unchanged work. A missing object or a save approaching expiration triggers a fresh upload.
 
-Check the launch receipt for **Automatic saves**. On the VM, use `sudo journalctl -u dgcloud-autosave.service` for attempts, save IDs and errors. The service retries inventory lookup if it fails. Each checkpoint runs once per deadline. A failed save leaves later checkpoints in place and the VM still expires on schedule. The separate Spot preemption watcher remains active.
+A worker launched without a checkout uses the default recovery bucket. Each check looks for a single Git checkout directly under `~/projects`. With no checkout the worker waits for the next check. With multiple checkouts it stops the save and logs an ambiguity error. The current branch and its common ancestor with the matching origin branch identify the restore base. If there is no matching remote branch, preserve the checked-out commit separately because it becomes the restore base.
 
-After upload verification, scheduled and Spot saves broadcast the ID to logged-in terminals. If SSH closes first, run `dgcloud restore --all` on the launch computer. For a custom destination use `dgcloud restore --list` from the checkout. On a switched branch the worker checks the origin against launch metadata and uses the common ancestor with the remote branch as the base when available. Otherwise it requires the launch commit as an ancestor. Stashes and other branches are excluded. Manual release still requires the original branch.
+Periodic saves are silent by default. Use `dgcloud save --watch` to enable future worker terminal notifications, `dgcloud save --hush` to silence them and `dgcloud save --status` to check the setting and last verified autosave ID. These commands return immediately. From the launch computer they apply to running workers in your account and project. Add a target to narrow the selection. Emergency results still go to connected terminals. Check `sudo journalctl -u dgcloud-autosave.service` or `sudo journalctl -u dgcloud-preemption.service` on the VM for diagnostics.
+
+The managed bucket uses a 30-day Cloud Storage lifecycle rule for this owner's recovery prefix. Other objects and existing rules are unchanged. Custom buckets retain their own policies. After a disconnect, run `dgcloud restore --all` on the launch computer. For a custom destination use `dgcloud restore --list` from the checkout.
+
+On a switched branch the worker checks the origin against launch metadata and uses the common ancestor with the remote branch as the base when available. Otherwise it requires the launch commit as an ancestor. Stashes and other branches are excluded. Manual release still requires the original branch.
 
 ## What survives
 

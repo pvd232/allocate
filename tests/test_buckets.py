@@ -62,8 +62,10 @@ class BucketTests(unittest.TestCase):
             policy,
             {},
             self.info,
+            self.info,
             self.number,
             policy,
+            self.info,
         ]
         self.run_cli("create", "--plan")
         self.cloud.call.assert_not_called()
@@ -80,7 +82,35 @@ class BucketTests(unittest.TestCase):
         for binding in policy["bindings"]:
             self.assertIn("serviceAccount:worker@example.org", binding["members"])
         self.run_cli("update")
-        self.assertEqual(self.cloud.call.call_count, 9)
+        self.assertEqual(self.cloud.call.call_count, 11)
+
+    def test_expiry_only_changes_own_recovery_prefix(self):
+        other = {
+            "action": {"type": "Delete"},
+            "condition": {"age": 90, "matchesPrefix": ["other/"]},
+        }
+        info = dict(self.info, lifecycle={"rule": [other]})
+        buckets.expire_saves(self.cloud, info)
+        url, method, body = self.cloud.call.call_args.args
+        self.assertTrue(url.endswith("?ifMetagenerationMatch=3"))
+        self.assertEqual(method, "PATCH")
+        self.assertEqual(
+            body["lifecycle"]["rule"],
+            [
+                other,
+                {
+                    "action": {"type": "Delete"},
+                    "condition": {
+                        "age": 30,
+                        "matchesPrefix": [
+                            f"allocate/recovery/{self.info['labels']['owner']}/"
+                        ],
+                    },
+                },
+            ],
+        )
+        buckets.expire_saves(self.cloud, info | body)
+        self.cloud.call.assert_called_once()
 
     def test_read_and_delete(self):
         other = dict(self.info, name="other-bucket", labels={})

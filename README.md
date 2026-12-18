@@ -91,7 +91,7 @@ With no GitHub match or no signed-in GitHub CLI, dgcloud looks for a local check
 - When only the Ubuntu 24.04 base changes, automatic selection can reuse a verified image for seven days from its original creation. The Python version, dependency files and build scripts must match. Run `dgcloud image build .` to refresh immediately against the latest Ubuntu base. Add `--with-tunnel` for a tunnel image.
 - Locked Git dependencies and source archives build during image preparation. The builder installs Git and native build tools as needed, including Clang and Lean for VIPER source builds. Use trusted dependencies because their build scripts run on the builder. Private repositories require access from the build environment.
 - During a build, one temporary VM prepares the disk and another tests the image offline. dgcloud deletes each temporary VM and its disks. The verified image stays available for future launches. Use `--verbose` on the launch command for installation logs.
-- `dgcloud cpu --bare` skips repository inference. To work from elsewhere, specify a checkout path, such as `dgcloud cpu ~/projects/model --plan`.
+- `dgcloud cpu --bare` skips repository inference at launch. If you add a single Git checkout under `~/projects` later, the worker automatically saves it to your default recovery bucket. For multiple checkouts, select a project at launch. To work from elsewhere, specify a checkout path, such as `dgcloud cpu ~/projects/model --plan`.
 
 ## Onboarding and permissions
 
@@ -233,7 +233,16 @@ dgcloud restore --plan
 dgcloud restore
 ```
 
-The project worker automatically saves the active branch **30 minutes and 5 minutes before lease expiry**, even while your laptop is offline. An earlier failure leaves the second attempt scheduled. Spot reclamation triggers another attempt. After upload verification the worker broadcasts the save ID to connected terminals. If SSH closes first, check `dgcloud restore --all`. Stashes and other branches require separate backups.
+The worker checks the active branch when the service starts, every five minutes and one minute before expiry. It skips unchanged snapshots while the verified archive remains available. Periodic saves are silent by default.
+
+| Command | Effect |
+| --- | --- |
+| `dgcloud save --status` | Show the notification setting and latest verified autosave ID |
+| `dgcloud save --watch` | Turn on future periodic save messages in worker terminals |
+| `dgcloud save --hush` | Turn those messages off while saves continue |
+| `dgcloud restore --all` | List your recovery history in the default bucket, even after the VM is gone |
+
+The settings return immediately and persist on that worker. From the launch computer, add a target such as `dgcloud save cpu --watch` to select specific running workers. Spot reclamation triggers an emergency check and always attempts to broadcast its result. Managed buckets expire recovery archives after 30 days. Stashes and other branches require separate backups.
 
 Recovery keeps unpublished commits on the launch branch, staged and unstaged edits, eligible untracked source files and VIPER pointers. New source files restore as untracked. A skipped file leaves the rest of the save intact. Check `dgcloud save --plan` on the worker for counts. A partial save prevents automatic deletion by `dgcloud release`. Lease expiry still deletes the VM.
 

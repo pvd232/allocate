@@ -364,6 +364,31 @@ class LifecycleTests(unittest.TestCase):
             release.assert_not_called()
             self.alias.assert_not_called()
 
+    def test_notification_flags_persist_without_saving(self):
+        from dgcloud import preempt
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(Path, "home", return_value=Path(tmp)),
+            patch.object(lc, "local_name", return_value="dgcloud-cpu-1-2"),
+            patch.object(preempt, "save_here") as save,
+        ):
+            root = Path(tmp) / "tools/dgcloud"
+            root.mkdir(parents=True)
+            (root / "launch-project").write_text("demo")
+            (root / "launch-bucket").write_text("demo-bucket")
+            self.assertEqual(preempt.launch_root(), root)
+            for flag, enabled in (
+                ("status", False),
+                ("watch", True),
+                ("status", True),
+                ("hush", False),
+                ("status", False),
+            ):
+                cli.dispatch(*cli.parse_cli(["save", "--" + flag]))
+                self.assertEqual((root / "watch-saves").exists(), enabled)
+            save.assert_not_called()
+
     def test_save_scope_and_deduplication(self):
         name = self.vm["name"]
         gpu = dict(self.vm, name="allocate-gpu-1-2")

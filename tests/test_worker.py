@@ -278,7 +278,7 @@ class GitWorker(WorkerCase):
         )
         self.assertEqual(git(repo, "remote", "get-url", "origin"), url)
         self.assertIn("VIPER bucket · gs://original-bucket", result.stdout)
-        self.assertIn("Automatic saves · 30 and 5 minutes", result.stdout)
+        self.assertIn("Automatic saves · every 5 minutes", result.stdout)
         unit = (home / "dgcloud-autosave.service").read_text()
         self.assertIn("User=" + subprocess.check_output(["id", "-un"], text=True), unit)
         self.assertIn("tools/dgcloud/dgcloud/autosave.py", unit)
@@ -319,6 +319,20 @@ class GitWorker(WorkerCase):
             text=True,
         )
         self.assertIn("dgcloud restore --list", page)
+
+    def test_bare_worker_picks_up_later_checkout(self):
+        (self.root / "launch-project").write_text("")
+        (self.root / "launch-revision").unlink()
+        (self.root / "launch-branch").unlink()
+        (self.root / "launch-bucket").write_text("original-bucket")
+        self._recovery_client()
+        (self.repo / "file").write_text("work")
+        self.assertIn(
+            "1 tracked change", preempt.save_here(automatic=True, dry_run=True)
+        )
+        (self.repo.parent / "another/.git").mkdir(parents=True)
+        with self.assertRaisesRegex(RuntimeError, "single project"):
+            preempt.save_here(automatic=True)
 
     def test_private_launch_preserves_committed_bucket(self):
         from dataclasses import replace
@@ -480,8 +494,18 @@ class GitWorker(WorkerCase):
             redirect_stdout(io.StringIO()) as journal,
         ):
             preempt.save_here(automatic=True, instance_id="42")
+            self.assertEqual(walls, [])
+            self.assertIn(
+                "unchanged", preempt.save_here(automatic=True, instance_id="42")
+            )
+            self.assertEqual(len(keys), 1)
             preempt.rescue("demo")
-            client.call.side_effect = lambda *a: {}
+            self.assertEqual(len(keys), 1)
+            source.write_text("more changes")
+            (self.root / "watch-saves").touch()
+            preempt.save_here(automatic=True, instance_id="42")
+            source.write_text("unsaved")
+            client.call.side_effect = lambda *a, **kw: {}
             preempt.rescue("demo")
         self.assertEqual(len(walls), 3)
         for key, wall in zip(keys[:2], walls[:2], strict=True):

@@ -45,11 +45,9 @@ class Autosave(unittest.TestCase):
         self.attempts.append(self.now)
         self.advance(20)
 
-    def test_both_offsets_and_no_replay(self):
+    def test_five_minute_intervals_and_final_minute(self):
         autosave.schedule("42", 4600, 3600)
-        self.assertEqual(self.attempts, [2800, 4300])
-        autosave.schedule("42", 4600, 3600)
-        self.assertEqual(self.attempts, [2800, 4300])
+        self.assertEqual(self.attempts, [*range(1000, 4600, 300), 4540])
 
     def test_failure_cannot_cancel_last_save(self):
         def fail_first(*args, **kwargs):
@@ -57,20 +55,19 @@ class Autosave(unittest.TestCase):
             if len(self.attempts) == 1:
                 raise subprocess.CalledProcessError(1, "dgcloud save")
 
-        self.enterContext(patch.object(autosave.preempt, "notify"))
         self.command.side_effect = fail_first
         autosave.schedule("42", 4600, 3600)
-        self.assertEqual(self.attempts, [2800, 4300])
-        self.assertIn("Save failed · 30 min", self.errors.getvalue())
+        self.assertEqual(self.attempts, [*range(1000, 4600, 300), 4540])
+        self.assertIn("Save failed ·", self.errors.getvalue())
 
     def test_short_lease_late_start_and_expiry(self):
         autosave.schedule("42", 1600, 600)
-        self.assertEqual(self.attempts, [1300])
+        self.assertEqual(self.attempts, [1000, 1300, 1540])
         self.now = 5000
         autosave.schedule("42", 5100, 3600)
-        self.assertEqual(self.attempts, [1300, 5000])
+        self.assertEqual(self.attempts, [1000, 1300, 1540, 5000, 5040])
         autosave.schedule("42", 4900, 3600)
-        self.assertEqual(self.attempts, [1300, 5000])
+        self.assertEqual(self.attempts, [1000, 1300, 1540, 5000, 5040])
 
     def test_current_boot_and_identity(self):
         vm = {

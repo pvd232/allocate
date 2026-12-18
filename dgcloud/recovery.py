@@ -242,10 +242,14 @@ def check_index(repo):
             )
 
 
+def checkout_head(repo):
+    return _git(repo, "rev-parse", "HEAD").decode().strip()
+
+
 def state(repo):
     """Read the named branch, pinned head and both layers of tracked edits."""
     branch = _branch(repo)
-    head = _git(repo, "rev-parse", "HEAD").decode().strip()
+    head = checkout_head(repo)
     check_index(repo)
     staged = _git(repo, *PATCH, "--cached", head, "--")
     working = _git(repo, *PATCH, "--")

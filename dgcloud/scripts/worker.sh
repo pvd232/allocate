@@ -55,7 +55,13 @@ if [[ $seed == 1 ]]; then
     test -d /opt/allocate-seed
     bash "$scripts/claim_image.sh"
 fi
-if [[ -z $project ]]; then exit 0; fi
+if [[ -z $project ]]; then
+    bucket=${2:-}
+    if [[ -n $bucket ]]; then
+        printf '%s\n' "$bucket" > "$infra/launch-bucket"
+        echo 'Automatic saves will use the single Git checkout in ~/projects'
+    fi
+else
 
 branch=$2 revision=$3 origin=$4 user_name=$5 user_email=$6 match=$7 bucket=$8
 packages=()
@@ -97,6 +103,7 @@ if [[ -f uv.lock && -f pyproject.toml ]]; then
 else
     python3 -IB "$infra/dgcloud/environment.py"
 fi
+fi
 
 if [[ -n $bucket ]]; then
     user=$(id -un)
@@ -119,5 +126,5 @@ WantedBy=multi-user.target
 UNIT
     sudo -n systemctl daemon-reload
     sudo -n systemctl enable --now --quiet dgcloud-autosave.service
-    echo 'Automatic saves · 30 and 5 minutes before expiry'
+    echo 'Automatic saves · every 5 minutes and before expiry'
 fi

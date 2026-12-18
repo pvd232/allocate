@@ -3,6 +3,7 @@
 import base64
 import concurrent.futures
 import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -30,6 +31,12 @@ from dgcloud.project import (
 )
 
 
+def launch_root():
+    """A uv tool upgrade moves the executable, never the worker launch files."""
+    worker = Path.home() / "tools/dgcloud"
+    return worker if (worker / "launch-project").is_file() else ROOT
+
+
 def wait():
     """Wait for a Spot preemption signal with the metadata long-poll API."""
     path = "instance/preempted"
@@ -55,6 +62,46 @@ def notify(message):
         subprocess.run(["wall", message], check=False, timeout=2)
 
 
+def fingerprint(captured, sources):
+    """Hash exactly the inputs that can be restored, including index and file mode."""
+    (branch, head, staged, working), pointers = captured
+    files, skipped = sources
+
+    def digest(data):
+        return hashlib.sha256(data).hexdigest()
+
+    state = [
+        branch,
+        head,
+        digest(staged),
+        digest(working),
+        skipped,
+        sorted((name, digest(data)) for name, data in pointers.items()),
+        sorted((name, digest(data), mode) for name, (data, mode) in files.items()),
+    ]
+    return digest(json.dumps(state).encode())
+
+
+def previous_save(cloud, bucket, scope, vm, signature):
+    """Only skip a matching state while its verified object still exists."""
+    marker = launch_root() / "last-checkpoint"
+    try:
+        prior, key, checksum = marker.read_text().splitlines()
+    except (OSError, ValueError):
+        return None
+    if prior != signature or not re.fullmatch(
+        re.escape(scope) + r"[0-9]{19}-" + re.escape(vm) + r"-[a-f0-9]{64}\.tar\.gz",
+        key,
+    ):
+        return None
+    if time.time_ns() - int(key[len(scope) :][:19]) >= 29 * 86400 * 10**9:
+        return None
+    item = cloud.call(f"{STORAGE}/{bucket}/o/" + key.replace("/", "%2F"), missing=True)
+    if item and item.get("md5Hash") == checksum:
+        return restore.recovery_id(key)
+    return None
+
+
 def backup(
     repo,
     revision,
@@ -64,6 +111,7 @@ def backup(
     captured=None,
     sources=None,
     automatic=False,
+    emergency=False,
 ):
     """Verify the attached identity and bucket before creating an immutable archive."""
     cloud = Cloud()
@@ -71,8 +119,16 @@ def backup(
     project_number = worker_project_number(cloud)
     verify_bucket(bucket, cloud.call(STORAGE + "/" + bucket), project_number)
     owner = owner_id(cloud)
-    repository, _ = metadata("instance/attributes/allocate-repository")
-    branch = (ROOT / "launch-branch").read_text().strip()
+    if (launch_root() / "launch-project").read_text().strip():
+        repository, _ = metadata("instance/attributes/allocate-repository")
+        branch = (launch_root() / "launch-branch").read_text().strip()
+    else:
+        from dgcloud.worker import credential_free_remote
+
+        branch, origin, revision = recovery.checkpoint_target(repo, "", revision)
+        repository = restore.repository_id(
+            credential_free_remote(origin), repo.name, branch
+        )
     if automatic:
         active, origin, revision = recovery.checkpoint_target(repo, branch, revision)
         if active != branch:
@@ -80,6 +136,17 @@ def backup(
                 raise ValueError("Checkout origin differs from the launch repository")
             branch = active
             repository = restore.repository_id(origin, repo.name, branch)
+    if automatic and not dry_run:
+        vm, _ = metadata("instance/name")
+        captured = (recovery.state(repo), recovery.pointers(repo))
+        sources = recovery.new_sources(repo, captured[1])
+        signature = fingerprint(captured, sources)
+        if captured[0][0] != branch:
+            raise ValueError("Branch changed during checkpoint")
+        if prior := previous_save(
+            cloud, bucket, restore.prefix(owner, repository, revision), vm, signature
+        ):
+            return f"unchanged · Save ID: {prior}"
     with tempfile.TemporaryDirectory(dir=Path.home()) as tmp:
         directory = Path(tmp)
         progress.stage("Collecting Git changes and VIPER pointers")
@@ -138,8 +205,16 @@ def backup(
             raise RuntimeError(f"Could not verify {target}")
     ident = restore.recovery_id(key)
     if automatic:
+        if info.get("untracked", 0) == len(sources[0]) and sources[1] is not None:
+            with contextlib.suppress(OSError):
+                with tempfile.NamedTemporaryFile(
+                    dir=launch_root(), mode="w", delete=False
+                ) as temp:
+                    temp.write(f"{signature}\n{key}\n{obj['md5Hash']}\n")
+                os.replace(temp.name, launch_root() / "last-checkpoint")
         status = "Partial autosave" if info.get("skipped", 0) != 0 else "Autosave"
-        notify(f"{status} verified. Save ID: {ident} (current branch only).")
+        if emergency or (launch_root() / "watch-saves").is_file():
+            notify(f"{status} verified. Save ID: {ident} (current branch only).")
     result = f"saved · {ident} · {counts} · gs://{bucket}"
     return f"partial · {result}" if info.get("skipped", 0) != 0 else result
 
@@ -216,23 +291,25 @@ def publications(repo, *, dry_run=False):
     return result.stdout.strip()
 
 
-def save_project(project, *, dry_run=False, automatic=False):
+def save_project(project, *, dry_run=False, automatic=False, emergency=False):
     """The same project snapshot for manual save, release and preemption."""
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}", project):
         raise ValueError("Invalid launch project")
     repo = Path.home() / "projects" / project
-    base = ROOT / "launch-revision"
+    base = launch_root() / "launch-revision"
     if (
-        not base.is_file()
-        or not (repo / ".git").is_dir()
+        not (repo / ".git").is_dir()
         or (repo / ".git").is_symlink()
         or repo.resolve() != repo
     ):
         raise RuntimeError("Missing or invalid project checkout or launch revision")
-    rev = base.read_text().strip()
+    if (launch_root() / "launch-project").read_text().strip():
+        rev = base.read_text().strip()
+    else:
+        rev = recovery.checkout_head(repo)
     if not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", rev):
         raise ValueError("Invalid launch revision")
-    marker = ROOT / "launch-bucket"
+    marker = launch_root() / "launch-bucket"
     name = marker.read_text().strip() if marker.is_file() else viper_bucket(repo, rev)
     if name and not valid_bucket_name(name):
         raise ValueError("Invalid launch bucket")
@@ -268,15 +345,22 @@ def save_project(project, *, dry_run=False, automatic=False):
     before = None if automatic else recovery_inputs(repo)
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         uploads = pool.submit(publications, repo, dry_run=dry_run)
-        saved = backup(
-            repo,
-            rev,
-            name,
-            dry_run=dry_run,
-            automatic=automatic,
-            captured=before[0] if before else None,
-            sources=before[2] if before else None,
-        )
+        with contextlib.ExitStack() as stack:
+            if automatic:
+                lock = stack.enter_context(
+                    (launch_root() / "checkpoint.lock").open("a")
+                )
+                fcntl.flock(lock, fcntl.LOCK_EX)
+            saved = backup(
+                repo,
+                rev,
+                name,
+                dry_run=dry_run,
+                automatic=automatic,
+                emergency=emergency,
+                captured=before[0] if before else None,
+                sources=before[2] if before else None,
+            )
         try:
             progress.stage("Checking VIPER publications")
             result = uploads.result()
@@ -296,21 +380,28 @@ def save_project(project, *, dry_run=False, automatic=False):
     return f"{saved} · {result}" if result else saved
 
 
-def save_here(*, dry_run=False, instance_id=None, automatic=False):
+def save_here(*, dry_run=False, instance_id=None, automatic=False, emergency=False):
     """Verify the remote VM and recover only its recorded launch checkout."""
     if instance_id and metadata("instance/id")[0] != instance_id:
         raise RuntimeError("VM identity changed")
-    marker = ROOT / "launch-project"
+    marker = launch_root() / "launch-project"
     if not marker.is_file():
         raise RuntimeError("Missing worker project metadata")
     project = marker.read_text().strip()
     if not project:
-        if (ROOT / "launch-revision").exists() or any(
-            (Path.home() / "projects").glob("*/.git")
-        ):
+        checkouts = list((Path.home() / "projects").glob("*/.git"))
+        if (launch_root() / "launch-revision").exists() or len(checkouts) > 1:
+            raise RuntimeError(
+                "Cannot identify a single project checkout. Preserve your work before release."
+            )
+        if not checkouts:
+            return "skipped · no project"
+        if not (launch_root() / "launch-bucket").is_file():
             raise RuntimeError("Found a checkout without a configured launch project")
-        return "skipped · no project"
-    return save_project(project, dry_run=dry_run, automatic=automatic)
+        project = checkouts[0].parent.name
+    return save_project(
+        project, dry_run=dry_run, automatic=automatic, emergency=emergency
+    )
 
 
 def rescue(project):
@@ -330,9 +421,8 @@ def rescue(project):
                     timeout=95,
                 )
             )
-        if project:
-            checkpoint = pool.submit(save_project, project, automatic=True)
-            work.append(checkpoint)
+        checkpoint = pool.submit(save_here, automatic=True, emergency=True)
+        work.append(checkpoint)
         for task in concurrent.futures.as_completed(work):
             if error := task.exception():
                 if task is checkpoint:
@@ -341,7 +431,12 @@ def rescue(project):
                     )
                 print("Preemption cleanup failed:", error, file=sys.stderr)
             elif isinstance(task.result(), str):
-                print(task.result())
+                if task is checkpoint and task.result().startswith(
+                    ("unchanged", "skipped")
+                ):
+                    notify(task.result())
+                else:
+                    print(task.result())
 
 
 if __name__ == "__main__":
@@ -367,7 +462,7 @@ if __name__ == "__main__":
         + (
             "Saving current branch. Check dgcloud restore --all after disconnect."
             if project
-            else "No project configured."
+            else "Checking ~/projects for work to save."
         )
     )
     rescue(project)

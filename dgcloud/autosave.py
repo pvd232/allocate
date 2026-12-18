@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if not __package__:
     sys.path.insert(0, str(ROOT))
 
-from dgcloud import leases, lifecycle, metadata, preempt
+from dgcloud import leases, lifecycle, metadata
 from dgcloud.cloud import Cloud
 
 
@@ -25,24 +25,20 @@ def current_lease():
 
 def schedule(ident, deadline, duration):
     """Count back from the absolute cutoff so one save cannot shift the next."""
-    for minutes in (30, 5):
-        lead = minutes * 60
-        if minutes == 30 and duration < lead:
+    # Check on service start, then on fixed five-minute boundaries. Reserve
+    # a final minute so a normal lease expiry also captures recent edits.
+    boot = deadline - duration
+    first = max(0, int(time.time() - boot) // 300)
+    slots = range(boot + first * 300, deadline - 60, 300)
+    for due in (*slots, deadline - 60):
+        if due < deadline - 60 and time.time() >= deadline - 60:
             continue
-        while (delay := deadline - lead - time.time()) > 0:
+        while (delay := due - time.time()) > 0:
             time.sleep(min(delay, 60))
         remaining = deadline - time.time()
         if remaining <= 0:
             return
-        if minutes == 30 and remaining <= 300:
-            continue
-        # A service restart can catch up a late checkpoint, but never replay it.
-        marker = ROOT / f"save-{deadline}-{minutes}"
-        try:
-            marker.touch(exist_ok=False)
-        except FileExistsError:
-            continue
-        print(f"Running dgcloud save · {minutes} min checkpoint", flush=True)
+        print("Checking for changes", flush=True)
         try:
             subprocess.run(
                 [
@@ -56,10 +52,7 @@ def schedule(ident, deadline, duration):
                 timeout=min(180, remaining),
             )
         except (OSError, subprocess.SubprocessError) as error:
-            preempt.notify(
-                "Scheduled autosave failed. Check dgcloud restore --all for earlier saves."
-            )
-            print(f"Save failed · {minutes} min checkpoint · {error}", file=sys.stderr)
+            print(f"Save failed · {error}", file=sys.stderr)
 
 
 if __name__ == "__main__":

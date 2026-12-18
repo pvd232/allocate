@@ -504,7 +504,23 @@ def parse_cli(argv):
         )
         if action == "save":
             p.epilog = "Check save IDs and recovery bucket with dgcloud restore --all."
-            p.add_argument(
+            mode = p.add_mutually_exclusive_group()
+            mode.add_argument(
+                "--hush",
+                action="store_true",
+                help="Silence future periodic save messages (default)",
+            )
+            mode.add_argument(
+                "--status",
+                action="store_true",
+                help="Show periodic notifications and the latest save ID",
+            )
+            mode.add_argument(
+                "--watch",
+                action="store_true",
+                help="Print future periodic save IDs to worker terminals",
+            )
+            mode.add_argument(
                 "--plan",
                 action="store_true",
                 help="Preview changes without uploading or retrying publications",
@@ -694,6 +710,8 @@ def main():
             getattr(args, "label", None),
             getattr(args, "project_id", None),
         )
+    if args.kind == "save" and (args.hush or args.watch or args.status):
+        return dispatch(cli, args)
     with progress.reporting("Checking Google Cloud access"):
         return dispatch(cli, args)
 
@@ -715,11 +733,17 @@ def dispatch(cli, args):
         if args.model == "SPOT" and args.duration is not None and args.duration < 3600:
             cli.error("Spot leases require a duration of at least 1h")
     if args.kind == "save":
+        args.save_mode = next(
+            (name for name in ("watch", "hush", "status") if getattr(args, name)), None
+        )
         if args.instance_id and args.targets:
             cli.error("Cannot combine a local instance ID with remote targets")
         if args.instance_id or (not args.targets and lifecycle.local_name()):
             return lifecycle.save(
-                args.targets, dry_run=args.plan, instance_id=args.instance_id
+                args.targets,
+                dry_run=args.plan,
+                instance_id=args.instance_id,
+                **({"mode": args.save_mode} if args.save_mode else {}),
             )
     if (
         args.kind in ("start", "stop", "update", "release")
@@ -871,7 +895,12 @@ def _run_configured(cli, args, settings, repo, launching):
     if args.kind == "restore":
         return restore.run(cloud, repo, args)
     if args.kind == "save":
-        return lifecycle.save(args.targets, dry_run=args.plan, cloud=cloud)
+        return lifecycle.save(
+            args.targets,
+            dry_run=args.plan,
+            cloud=cloud,
+            **({"mode": args.save_mode} if args.save_mode else {}),
+        )
     if args.kind in ("status", "time", "cost"):
         options = {"as_json": True} if args.json else {}
         if args.kind == "cost":
@@ -1057,6 +1086,9 @@ def launch(args, cloud, directory):
         report["repository_id"] = restore.repository_id(
             source.origin, source.name, source.branch
         )
+    if not source:
+        details["bucket"] = buckets.default(cloud)
+        buckets.ensure(cloud, details["bucket"])
     if label:
         report["tunnel_label"] = label
     archive = worker.package(directory, source)
@@ -1087,6 +1119,7 @@ def launch(args, cloud, directory):
             match=match,
             verbose=args.verbose,
             tunnel=args.tunnel,
+            bare_bucket=details["bucket"] if not source else None,
         )
         if args.tunnel:
             details["tunnel"] = "ready"

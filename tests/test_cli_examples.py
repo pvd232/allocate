@@ -159,7 +159,7 @@ class ExampleInvocations(unittest.TestCase):
         stub("restore.run").side_effect = restore.run
         self.saved = {"id": VALUES["SAVE_ID"], "head": "b" * 40, "base": REVISION}
         stub(
-            "restore.discover",
+            "restore._rows",
             [
                 dict(
                     self.saved,

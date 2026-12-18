@@ -10,10 +10,12 @@ import shutil
 import subprocess
 import tempfile
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 from . import config
 
+invocation_label = ContextVar("dgcloud_invocation_label", default="")
 LABEL = r"[a-z0-9][a-z0-9_-]{0,62}"
 
 
@@ -61,10 +63,19 @@ def shared_profiles():
     return {"accounts": entries, "active": active if active in entries else None}
 
 
-def choices():
-    if selection().exists():
-        return read()
-    return shared_profiles()
+def choices(override=None):
+    return _view(read() if selection().exists() else shared_profiles(), override)
+
+
+def _view(state, override):
+    if override is None:
+        return state
+    if override not in state["accounts"]:
+        raise config.ContextError(
+            f"Unknown account {override!r}. Run dgcloud account list."
+        )
+    # A view of this invocation only. Never persist its active field.
+    return dict(state, active=override)
 
 
 def selected(state):
@@ -110,7 +121,7 @@ def environment(folder, email=None, project=None):
 
 
 @contextmanager
-def credentials(settings):
+def credentials(settings, *, temporary=False):
     """Keep this invocation pinned even if another terminal switches accounts."""
     if not isinstance(settings, config.Settings) or not (
         settings.profile or settings.label
@@ -128,6 +139,7 @@ def credentials(settings):
         changes = environment(settings.profile, settings.account, settings.project)
     changes["DGCLOUD_ACCOUNT_LABEL"] = settings.label
     previous = {key: os.environ.get(key) for key in changes}
+    token = invocation_label.set(settings.label if temporary else "")
     try:
         for key, value in changes.items():
             if value is None:
@@ -136,6 +148,7 @@ def credentials(settings):
                 os.environ[key] = value
         yield
     finally:
+        invocation_label.reset(token)
         for key, value in previous.items():
             if value is None:
                 os.environ.pop(key, None)
@@ -210,6 +223,11 @@ def sign_in(folder):
 
 def sdk_prefix():
     """Preserve the selected login in connection commands run after the CLI exits."""
+    if invocation_label.get() and os.environ.get("CLOUDSDK_ACTIVE_CONFIG_NAME"):
+        return (
+            shlex.join(["env", "CLOUDSDK_ACTIVE_CONFIG_NAME=" + invocation_label.get()])
+            + " "
+        )
     sdk = os.environ.get("CLOUDSDK_CONFIG")
     if (
         not sdk
@@ -299,8 +317,8 @@ def verify(folder, path, project, email):
         )
 
 
-def resolve():
-    state = read()
+def resolve(account_label=None):
+    state = choices(account_label) if account_label else read()
     if not state["accounts"] and not selection().exists():
         return None
     record = selected(state)
@@ -333,9 +351,9 @@ def show(state, name):
     print("*" if name == state["active"] else " ", name, row["email"], row["project"])
 
 
-def run(kind, action, name=None, project=None, *, email=None):
+def run(kind, action, name=None, project=None, *, email=None, override=None):
     if action in ("list", "current"):
-        state = choices()
+        state = choices(override)
         if kind == "project":
             row = selected(state)
             if action == "list" and row.get("shared"):
@@ -345,6 +363,7 @@ def run(kind, action, name=None, project=None, *, email=None):
                             "gcloud",
                             "projects",
                             "list",
+                            "--configuration=" + state["active"],
                             "--account=" + row["email"],
                             "--format=value(projectId)",
                             "--quiet",
@@ -394,7 +413,8 @@ def run(kind, action, name=None, project=None, *, email=None):
                 raise
             state["active"] = name
         elif kind == "project":
-            row = selected(state)
+            target_profile = _view(state, override)
+            row = selected(target_profile)
             if row.get("shared"):
                 if not project:
                     project = input("Project ID: ").strip()
@@ -405,7 +425,7 @@ def run(kind, action, name=None, project=None, *, email=None):
                         "projects",
                         "describe",
                         project,
-                        "--configuration=" + state["active"],
+                        "--configuration=" + target_profile["active"],
                         "--account=" + row["email"],
                         "--format=value(projectId)",
                         "--quiet",
@@ -456,10 +476,11 @@ def run(kind, action, name=None, project=None, *, email=None):
         Path(stream.name).replace(target)
         from . import ssh_config
 
-        ssh_config.select_routes(state)
+        if not override or override == state["active"]:
+            ssh_config.select_routes(state)
         if action == "remove":
             if old:
                 shutil.rmtree(old)
             print(f"Removed {name} from dgcloud on this computer.")
         else:
-            show(state, state["active"])
+            show(state, override or state["active"])

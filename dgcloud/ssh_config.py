@@ -52,7 +52,7 @@ def _rename(block, short, host):
     ).replace(f"# END dgcloud {short}\n", f"# END dgcloud {host}\n")
 
 
-def _routes(text, short, active, identity=None):
+def _routes(text, short, active, identity=None, *, previous=None):
     """Keep the verified long aliases and give only the active one the short name."""
     pattern = re.compile(
         rf"^# BEGIN (allocate|dgcloud) ({short}(?:-[a-z0-9_-]+)?)\n"
@@ -72,6 +72,10 @@ def _routes(text, short, active, identity=None):
             raise ValueError(f"Check the {short} proxy in ~/.ssh/config.")
         if host == short:
             host = _shared(short, proxy[1], proxy[2].replace("%%", "%"))
+        if previous is not None and (
+            match[2] == short or match[0].splitlines()[1].endswith(" " + short)
+        ):
+            previous.append(host)
         if host in seen:
             raise ValueError(f"Duplicate SSH alias {host}")
         seen.add(host)
@@ -306,7 +310,8 @@ def sync(
         if host == short:
             host = _shared(short, project, account)
             block = _rename(block, short, host)
-        normalized = _routes(original.decode(), short, None)
+        previous = []
+        normalized = _routes(original.decode(), short, None, previous=previous)
         if re.search(
             rf"(?im)^\s*host[ \t=]+(?:[^\n]*[ \t])?{short}(?:[ \t]|$)", normalized
         ):
@@ -320,7 +325,12 @@ def sync(
             released=released,
             host=host,
         )
-        result = _routes(result, short, host).encode()
+        active = host
+        if accounts.invocation_label.get():
+            # A temporary launch can install a qualified alias without taking
+            # ownership of the default profile's cpu/gpu shortcut.
+            active = previous[0] if previous else None
+        result = _routes(result, short, active).encode()
         if not vm and result == original:
             return
         with tempfile.TemporaryDirectory(dir=path.parent) as tmp:

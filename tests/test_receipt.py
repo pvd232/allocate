@@ -5,7 +5,7 @@ import json
 import unittest
 from contextlib import redirect_stdout
 
-from dgcloud import receipt
+from dgcloud import accounts, config, receipt
 
 
 class ReceiptTests(unittest.TestCase):
@@ -45,6 +45,16 @@ class ReceiptTests(unittest.TestCase):
         with redirect_stdout(io.StringIO()) as output:
             receipt.emit(kind, self.lease, "direct command", **options)
         return output.getvalue()
+
+    def test_override_management_commands(self):
+        settings = config.Settings(
+            label="lab", account="user@example.org", project="lab-project"
+        )
+        with accounts.credentials(settings, temporary=True):
+            text = self.render()
+            for cmd in ("release worker", "save worker --plan", "status worker"):
+                self.assertIn(f"dgcloud {cmd} --account lab", text)
+        self.assertNotIn("--account lab", self.render())
 
     def test_generic_receipt_preserves_placement_network_and_connection(self):
         for kind in ("cpu", "gpu"):

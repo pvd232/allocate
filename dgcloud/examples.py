@@ -209,7 +209,9 @@ EXAMPLES = {
         ),
     ],
     "bucket": [("bucket", "List your buckets in this project")],
-    "bucket list": [("bucket list --json", "List the active and managed buckets as JSON")],
+    "bucket list": [
+        ("bucket list --json", "List the active and managed buckets as JSON")
+    ],
     "bucket inspect": [("bucket inspect --json", "Inspect the active bucket")],
     "bucket create": [
         ("bucket create", "Prepare the active managed bucket"),
@@ -341,6 +343,8 @@ class DgcloudParser(argparse.ArgumentParser):
         """Keep commands copyable even when explanations need to wrap."""
         page = super().format_help()
         topic = self.prog.partition(" ")[2]
+        if topic not in ("account add", "account remove", "account switch"):
+            page += "\n  --account NAME  Use this profile once.\n"
         rows = EXAMPLES.get(topic, ())
         if not rows:
             return page

@@ -164,6 +164,100 @@ class Accounts(unittest.TestCase):
             self.invoke("account switch research --account another@example.org")
         self.assertEqual(accounts.selection().read_bytes(), before)
 
+    def test_one_command_private_profile_across_dispatch_paths(self):
+        self.invoke("account add lab")
+        self.email = "default@example.org"
+        self.visible = "other-project"
+        self.invoke("account add home")
+        before = accounts.selection().read_bytes()
+
+        def check(parser, args, settings, *rest):
+            self.assertEqual(settings.label, "lab")
+            self.assertEqual(settings.account, "first@example.org")
+            self.assertEqual(os.environ["CLOUDSDK_CORE_PROJECT"], "one-project")
+            self.assertEqual(os.environ["CLOUDSDK_CONFIG"], str(settings.profile))
+            if args.kind == "release":
+                raise RuntimeError("intentional failure")
+
+        with patch("dgcloud.cli._run_configured", side_effect=check) as route:
+            for command in (
+                "init --plan",
+                "doctor",
+                "doctor git",
+                "cpu --bare --plan",
+                "gpu --bare --plan",
+                "spot cpu",
+                "status",
+                "time",
+                "cost",
+                "ssh cpu",
+                "save cpu --status",
+                "stop cpu",
+                "start cpu",
+                "update cpu --duration 2h",
+                "restore --all",
+                "bucket list",
+                "image list",
+                "nat list",
+                "--owner --plan",
+                "--worker --plan",
+            ):
+                with self.subTest(command=command):
+                    route.reset_mock()
+                    self.invoke(command + " --account lab")
+                    route.assert_called_once()
+            with self.assertRaisesRegex(RuntimeError, "intentional failure"):
+                self.invoke("--account=lab release cpu")
+        self.assertEqual(accounts.selection().read_bytes(), before)
+        self.assertEqual(config.resolve().label, "home")
+        self.assertEqual(os.environ["CLOUDSDK_CONFIG"], str(Path.home() / "shared"))
+        self.assertEqual(self.logins, 2)
+
+    def test_shared_override_without_saved_state(self):
+        folder = Path(os.environ["CLOUDSDK_CONFIG"]) / "configurations"
+        folder.mkdir(parents=True)
+        for name in ("default", "science"):
+            (folder / ("config_" + name)).write_text(
+                f"[core]\naccount = {name}@example.org\nproject = {name}-project\n"
+            )
+        with patch("dgcloud.cli._run_configured") as run:
+            self.invoke("bucket --account science list")
+            self.assertEqual(run.call_args.args[2].account, "science@example.org")
+        self.invoke("account --account science")
+        self.invoke("--account science project current")
+        self.assertIn(
+            "* science science@example.org science-project", sys.stdout.getvalue()
+        )
+        self.assertTrue(sys.stdout.getvalue().endswith("science-project\n"))
+        self.assertFalse(accounts.root().exists())
+
+    def test_override_does_not_redirect_default_or_other_projects(self):
+        self.invoke("account add lab")
+        self.invoke("account add home")
+        self.invoke("project switch lab-project --account lab")
+        self.assertEqual(config.resolve().label, "home")
+        self.assertEqual(config.resolve().project, "one-project")
+        self.assertEqual(config.resolve(account_label="lab").project, "lab-project")
+        before = accounts.selection().read_bytes()
+        self.assertEqual(self.invoke("status --account unknown"), 1)
+        self.assertIn("Unknown account", sys.stdout.getvalue())
+        with self.assertRaises(config.ContextError):
+            config.resolve(account_label="lab", gcp_project="wrong-project")
+        with patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
+            self.invoke("status --account home --account lab")
+        self.assertEqual(accounts.selection().read_bytes(), before)
+
+    def test_override_for_tunnel_attachment(self):
+        self.invoke("account add lab")
+        self.invoke("account add home")
+        with (
+            patch("dgcloud.cli.Cloud") as cloud,
+            patch("dgcloud.lifecycle.attach_tunnel"),
+        ):
+            self.invoke("cpu --tunnel lab-secret --plan --account lab")
+            self.assertEqual(cloud.call_args.args[0].label, "lab")
+        self.assertEqual(config.resolve().label, "home")
+
     def test_first_init_and_repeat(self):
         with (
             patch("builtins.input", return_value="personal"),
@@ -457,6 +551,44 @@ class RealSdkBootstrap(unittest.TestCase):
 
 
 class ShortcutMigration(unittest.TestCase):
+    def test_temporary_ssh_does_not_repoint_the_default(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(Path, "home", return_value=Path(tmp)),
+            patch.dict(os.environ, {}, clear=True),
+            patch.object(ssh_config, "_verify"),
+            patch("shutil.which", return_value="/bin/gcloud"),
+            patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0)),
+        ):
+            path = Path(tmp) / ".ssh/config"
+            ssh_config.sync(
+                "cpu",
+                "dgcloud-cpu-111-22",
+                "1",
+                project="first-project",
+                account="old@example.org",
+                zone="us-west4-a",
+            )
+            original = path.read_text()
+            settings = config.Settings(
+                label="lab", account="new@example.org", project="lab-project"
+            )
+            with accounts.credentials(settings, temporary=True):
+                ssh_config.sync(
+                    "cpu",
+                    "dgcloud-cpu-333-44",
+                    "2",
+                    project=settings.project,
+                    account=settings.account,
+                    zone="us-west4-a",
+                )
+                self.assertIn(
+                    "Host " + accounts.ssh_name("cpu") + "\n", path.read_text()
+                )
+            self.assertIn(original, path.read_text())
+            self.assertEqual(accounts.invocation_label.get(), "")
+            self.assertEqual(accounts.ssh_name("cpu"), "cpu")
+
     def test_legacy_migration_and_switch(self):
         with (
             tempfile.TemporaryDirectory() as tmp,

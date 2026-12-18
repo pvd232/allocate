@@ -12,6 +12,7 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, redirect_stdout
 from dataclasses import replace
+from functools import partial
 from itertools import groupby
 from pathlib import Path
 
@@ -192,6 +193,31 @@ def show_plan(report, *, github=None):
 
 
 def parse_cli(argv):
+    """Extract the invocation-wide option before nested parsers handle the command."""
+    # The existing account switch command owns --account EMAIL.
+    if list(argv[:2]) == ["account", "switch"]:
+        return _parse_command(argv)
+    common = argparse.ArgumentParser(prog="dgcloud", add_help=False, allow_abbrev=False)
+    common.add_argument("--account", metavar="NAME", action="append")
+    options, words = common.parse_known_args(argv)
+    if not options.account:
+        return _parse_command(words)
+    if len(options.account) != 1 or not re.fullmatch(
+        accounts.LABEL, options.account[0]
+    ):
+        common.error("Supply --account once with a saved profile name")
+    if not words:
+        common.error("Supply a command with --account NAME")
+    cli, args = _parse_command(words)
+    if args.kind == "account" and args.action not in ("list", "current"):
+        cli.error(
+            "A temporary account cannot be combined with a change to saved sign-ins"
+        )
+    args.profile_override = options.account[0]
+    return cli, args
+
+
+def _parse_command(argv):
     """Parse actions and expand help before loading any configured accounts."""
     if argv[:1] in (["--worker"], ["--owner"]):
         access = argparse.ArgumentParser(prog="dgcloud", allow_abbrev=False)
@@ -200,6 +226,7 @@ def parse_cli(argv):
             mode.add_argument(
                 "--" + name, dest="access", action="store_const", const=name
             )
+        access.epilog = "--account NAME selects a saved profile for this command only."
         access.add_argument("--plan", action="store_true")
         access.add_argument("--json", action="store_true")
         access.add_argument("--gcp-project")
@@ -697,7 +724,8 @@ def main():
         and sys.stdin.isatty()
         and not lifecycle.local_name()
     ):
-        state = accounts.read()
+        override = getattr(args, "profile_override", None)
+        state = accounts.choices(override) if override else accounts.read()
         if not state["active"]:
             if state["accounts"]:
                 accounts.run("account", "list")
@@ -721,6 +749,11 @@ def main():
             getattr(args, "label", None),
             getattr(args, "project_id", None),
             **({"email": args.account} if getattr(args, "account", None) else {}),
+            **(
+                {"override": args.profile_override}
+                if hasattr(args, "profile_override")
+                else {}
+            ),
         )
     if args.kind == "save" and (args.hush or args.watch or args.status):
         return dispatch(cli, args)
@@ -730,6 +763,10 @@ def main():
 
 def dispatch(cli, args):
     """Resolve one project and account for the entire command."""
+    override = getattr(args, "profile_override", None)
+    resolve = (
+        partial(config.resolve, account_label=override) if override else config.resolve
+    )
     launching = args.kind in ("cpu", "gpu")
     if launching:
         if args.project_arg and args.project or args.image_arg and args.image:
@@ -751,6 +788,10 @@ def dispatch(cli, args):
         if args.instance_id and args.targets:
             cli.error("Cannot combine a local instance ID with remote targets")
         if args.instance_id or (not args.targets and lifecycle.local_name()):
+            if override:
+                cli.error(
+                    "Local saves use the attached VM identity. Specify a remote save target with --account."
+                )
             return lifecycle.save(
                 args.targets,
                 dry_run=args.plan,
@@ -783,9 +824,9 @@ def dispatch(cli, args):
                 "Specify a project or --bare to launch with a tunnel. Omit launch options to attach."
             )
         # Resolve the active identity before checkout detection or launch defaults.
-        settings = config.resolve(gcp_project=args.gcp_project)
+        settings = resolve(gcp_project=args.gcp_project)
         resource = settings.tunnel_resource(args.tunnel)
-        with accounts.credentials(settings):
+        with accounts.credentials(settings, temporary=bool(override)):
             return lifecycle.attach_tunnel(
                 Cloud(settings),
                 args.kind,
@@ -816,10 +857,10 @@ def dispatch(cli, args):
     if args.kind == "doctor" and args.push and args.section not in (None, "git"):
         cli.error("Use dgcloud doctor git --push to check GitHub write access")
     try:
-        settings = config.resolve(
+        settings = resolve(
             gcp_project=getattr(args, "gcp_project", None),
             repository=repo,
-            discover=getattr(args, "section", None) != "git",
+            discover=bool(override) or getattr(args, "section", None) != "git",
         )
     except (ValueError, TypeError, OSError) as error:
         if args.kind in ("init", "doctor") or isinstance(error, config.ContextError):
@@ -835,7 +876,7 @@ def dispatch(cli, args):
             or (launching and args.tunnel and not args.plan)
         )
     ):
-        trusted = existing or config.resolve(gcp_project=args.gcp_project)
+        trusted = existing or resolve(gcp_project=args.gcp_project)
         if (trusted.project, trusted.account, trusted.service_account) != (
             settings.project,
             settings.account,
@@ -863,7 +904,7 @@ def dispatch(cli, args):
             ):
                 print("Cancelled. No changes made.")
                 return 0
-    with accounts.credentials(settings):
+    with accounts.credentials(settings, temporary=bool(override)):
         return _run_configured(cli, args, settings, repo, launching)
 
 
@@ -1108,6 +1149,11 @@ def launch(args, cloud, directory):
     match = selection["match"]
     if match not in ("exact", "compatible"):
         match = "fallback"
+    suffix = (
+        f" --account {args.profile_override}"
+        if hasattr(args, "profile_override")
+        else ""
+    )
     with setup_lease(cloud, req, report) as lease:
         name, zone = lease["name"], lease["zone"]
         direct = accounts.sdk_prefix() + (
@@ -1116,7 +1162,7 @@ def launch(args, cloud, directory):
         )
         if not args.json:
             print(
-                f"Lease {path_for(name, lease['owner'])}\nRetire early with dgcloud release {name}",
+                f"Lease {path_for(name, lease['owner'])}\nRetire early with dgcloud release {name}{suffix}",
                 file=sys.stderr,
             )
         if label:
@@ -1145,7 +1191,7 @@ def launch(args, cloud, directory):
     except lifecycle.ERRORS as error:
         print(
             f"{args.kind.upper()} allocated. SSH alias unchanged. {error}\n"
-            f"Use the printed connect command or retry with dgcloud ssh {short} {name}",
+            f"Use the printed connect command or retry with dgcloud ssh {short} {name}{suffix}",
             file=sys.stderr,
         )
 

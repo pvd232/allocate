@@ -216,12 +216,14 @@ def _read(path, *, user=False):
     return values
 
 
-def resolve(*, gcp_project=None, repository=None, discover=True) -> Settings:
+def resolve(
+    *, gcp_project=None, repository=None, discover=True, account_label=None
+) -> Settings:
     """Resolve CLI, repository, user and gcloud settings in descending priority."""
     values = _read(Path.home() / ".config/dgcloud/config.toml", user=True)
     from . import accounts
 
-    identity = accounts.resolve() if discover else None
+    identity = accounts.resolve(account_label) if discover else None
     if identity:
         if gcp_project and gcp_project != identity["project"]:
             raise ContextError("Use dgcloud project switch to select another project.")

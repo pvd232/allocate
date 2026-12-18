@@ -114,6 +114,17 @@ Worker mode preserves other permissions, including inherited grants. It cannot u
 
 ### Accounts and projects
 
+Use `--account NAME` before or after a command to select a profile for one invocation. The saved default stays active for subsequent commands, including after a failure.
+
+```bash
+dgcloud doctor --account work
+dgcloud --account personal cpu --plan
+dgcloud bucket list --account work
+dgcloud image list --account personal
+```
+
+A temporary profile scopes the command's normal effects. For example, `dgcloud project switch research-lab --account work` changes the project saved for work and keeps the default profile selected. Commands that change saved sign-ins take their own account name. In particular, `account switch NAME --account EMAIL` still changes a shared profile's email and activates it. Local VM saves use the attached worker identity. Use a remote target such as `dgcloud save cpu --account work` from the launch computer.
+
 | Command | Result |
 | --- | --- |
 | `dgcloud account add work` | Sign in with Google, choose a project and select work |

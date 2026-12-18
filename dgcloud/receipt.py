@@ -3,7 +3,7 @@
 import json
 from datetime import datetime
 
-from . import latency, lifecycle, nomenclature, pricing
+from . import accounts, latency, lifecycle, nomenclature, pricing
 
 
 def show_selection(selection, *, indent=7, limit=None):
@@ -127,7 +127,9 @@ def emit(kind, lease, direct, *, as_json=False):
     print("\nNetwork")
     show_network(lease["network"])
     print("\nManagement")
-    field("Status", f"dgcloud status {lease['name']}")
-    field("Save preview", f"dgcloud save {lease['name']} --plan")
-    field("Release", f"dgcloud release {lease['name']}")
+    label = accounts.invocation_label.get()
+    suffix = f" --account {label}" if label else ""
+    field("Status", f"dgcloud status {lease['name']}{suffix}")
+    field("Save preview", f"dgcloud save {lease['name']} --plan{suffix}")
+    field("Release", f"dgcloud release {lease['name']}{suffix}")
     print(f"\nDirect SSH\n{direct}\n", flush=True)

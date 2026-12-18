@@ -97,26 +97,36 @@ def flex_wait(value):
 def show_plan(report, *, github=None):
     """Explain placement and image choices before admission."""
     model = report["model"].replace("_", "-").capitalize()
-    print(
-        f"{report['machine']}  ·  {model}  ·  {pricing.compact_time(report['seconds'])}  ·  {report['project']}"
-    )
+    rows = [
+        ("Project", report["project"]),
+        ("Machine", report["machine"]),
+        ("Runtime", pricing.compact_time(report["seconds"])),
+    ]
     if report.get("code_project"):
-        print(
-            f"{github or report['code_project']}  ·  {report['branch']}  {report.get('revision', '')[:12]}".rstrip()
+        rows.extend(
+            [
+                ("Repository", github or report["code_project"]),
+                ("Branch", report["branch"]),
+                ("Commit", report.get("revision", "")[:12]),
+            ]
         )
     if saved := report.get("restore"):
-        print(f"Restore  {receipt.saved_work(saved)}")
-    print(f"Image  {report['image'].rsplit('/', 1)[-1]}")
+        rows.append(("Restore", receipt.saved_work(saved)))
     if report.get("bucket"):
-        print(f"Bucket  gs://{report['bucket']}")
-    if selection := report.get("image_selection"):
-        receipt.show_selection(selection)
+        rows.append(("Bucket", f"gs://{report['bucket']}"))
     if report.get("tunnel"):
-        print(
-            "Tunnel  Google Secret Manager version enabled · OpenAI Secure MCP Tunnel"
+        rows.append(
+            (
+                "Tunnel",
+                "OpenAI Secure MCP Tunnel · Google Secret Manager version enabled",
+            )
         )
     if report.get("flex_wait_seconds"):
-        print(f"Queue limit  {lifecycle.clock(report['flex_wait_seconds'])}")
+        rows.append(("Queue limit", lifecycle.clock(report["flex_wait_seconds"])))
+    rows.append(("Image", report["image"].rsplit("/", 1)[-1]))
+    print(receipt.block(f"Launch plan · {model}", rows))
+    if selection := report.get("image_selection"):
+        receipt.show_selection(selection, indent=max(len(key) for key, _ in rows) + 4)
     if report.get("dirty"):
         print("Local changes excluded · using the selected commit as the base.")
     if report["ranked"]:
@@ -938,12 +948,18 @@ def _run_configured(cli, args, settings, repo, launching):
             settings.save_tunnel(args.secret_name)
         default = settings.tunnel_default()
         print(
-            f"{settings.label or settings.account} · {settings.project} · Google Secret Manager"
+            receipt.block(
+                "Tunnel · Google Secret Manager",
+                [
+                    ("Account", settings.label or settings.account),
+                    ("Project", settings.project),
+                    (
+                        "Default",
+                        default or "No default. Run dgcloud tunnel SECRET_NAME.",
+                    ),
+                ],
+            )
         )
-        if default:
-            print(default)
-        else:
-            print("No default. Run dgcloud tunnel SECRET_NAME.")
         return
     if args.kind == "access":
         return onboarding.change_access(args, settings)

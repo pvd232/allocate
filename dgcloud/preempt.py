@@ -206,6 +206,13 @@ def backup(
         if info["branch"] != branch:
             raise ValueError("Switch back to the launch branch before saving.")
         counts = restore.counts(info)
+        # Git shows new pointers alongside new sources. Keep them separate in
+        # the archive and report the combined count only for interactive saves.
+        if not automatic and captured and captured[1]:
+            with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
+                new_pointers = len(recovery.untracked(repo) & captured[1].keys())
+                if new_pointers:
+                    counts += f" · {new_pointers} untracked VIPER pointers"
         if dry_run:
             restore.prefix(owner, repository, revision)
             return f"preview · {counts} · gs://{bucket}"

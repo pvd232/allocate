@@ -267,8 +267,14 @@ def run(cloud, repo, args):
                 )
             )
         else:
-            verb = "Would restore" if args.plan else "Restored"
+            from . import receipt
+
+            verb = "Would restore" if args.plan else "✓ Restored"
             print(
-                f"{verb} {row['id']} · {source.branch} at {info['head'][:12]} · "
-                f"{counts(info)}"
+                receipt.recovery_details(
+                    f"{verb} {row['id']}",
+                    counts(info).split(" · "),
+                    branch=f"{source.branch} · {info['head'][:12]}",
+                    bucket="gs://" + urlsplit(row["uri"]).netloc,
+                )
             )

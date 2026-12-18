@@ -162,8 +162,15 @@ def run(cloud, args):
         number = project.project_number(cloud)
         if str(result["projectNumber"]) != number or result["name"] != name:
             raise ValueError("Bucket belongs to another project")
-        message = (
-            f"gs://{name} · {result.get('location')} · {result.get('storageClass')}"
+        from . import receipt
+
+        message = receipt.block(
+            f"gs://{name}",
+            [
+                ("Project", cloud.project),
+                ("Location", result.get("location") or "—"),
+                ("Storage class", result.get("storageClass") or "—"),
+            ],
         )
         if action == "inspect" and not explicit and name != fallback:
             project.verify_bucket(name, result, number)

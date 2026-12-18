@@ -9,7 +9,7 @@ import sys
 import time
 import uuid
 
-from . import accounts, leases, metadata, network, nomenclature, progress
+from . import accounts, leases, metadata, network, nomenclature, progress, receipt
 from .cloud import Cloud, error_message, instances
 from .leases import deadline, timestamp
 from .ownership import owner_id, owns
@@ -434,7 +434,15 @@ def attach_tunnel(cloud, target, resource, *, plan=False, as_json=False, verbose
         print(
             json.dumps({"name": name, "tunnel": "planned"})
             if as_json
-            else f"Would attach a tunnel to {name} in {cloud.project} as {cloud.account} · Google Secret Manager version enabled"
+            else receipt.block(
+                "Would attach a tunnel",
+                [
+                    ("Worker", name),
+                    ("Project", cloud.project),
+                    ("Account", cloud.account),
+                    ("Secret", "Google Secret Manager version enabled"),
+                ],
+            )
         )
         return
     progress.stage("Connecting the existing worker to OpenAI")
@@ -887,7 +895,8 @@ def save(targets, *, dry_run=False, instance_id=None, cloud=None, mode=None):
 
     here = local_name()
     if mode and not targets and here:
-        print(save_notifications(mode, instance_id))
+        message = save_notifications(mode, instance_id)
+        print(message if instance_id else receipt.save(role(here), message))
         return
     if instance_id:
         if not here or not instance_id.isdigit():
@@ -895,7 +904,7 @@ def save(targets, *, dry_run=False, instance_id=None, cloud=None, mode=None):
         print(save_here(dry_run=dry_run, instance_id=instance_id))
         return
     if not targets and here:
-        print(f"{role(here)}  {save_here(dry_run=dry_run)}")
+        print(receipt.save(role(here), save_here(dry_run=dry_run)))
         return
     if cloud is None:
         cloud = Cloud()
@@ -911,7 +920,7 @@ def save(targets, *, dry_run=False, instance_id=None, cloud=None, mode=None):
                 if mode
                 else save_one(cloud, vm, dry_run=dry_run)
             )
-            print(f"{label}  {result}", flush=True)
+            print(receipt.save(label, result), flush=True)
         except ERRORS as error:
             print(f"{label}  {error}", file=sys.stderr, flush=True)
             failed = True
@@ -931,11 +940,11 @@ def save_before_release(cloud, record, name):
         result = save_one(cloud, dict(vm, zone=record["zone"]))
         if result.startswith("partial · "):
             raise RuntimeError(
-                f"{result}. Preserve the remaining files or ignore disposable files before release."
+                f"{receipt.save(role(name), result)}\nPreserve the remaining files or ignore disposable files before release."
             )
         if result == "skipped · no project" and record.get("code_project"):
             raise RuntimeError("The worker did not find the expected launch project")
-        print(f"{role(name)}  {result}", flush=True)
+        print(receipt.save(role(name), result), flush=True)
     except ERRORS as error:
         raise RuntimeError(
             f"Warning: release cancelled. {error}\n"

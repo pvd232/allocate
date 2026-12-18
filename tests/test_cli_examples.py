@@ -157,6 +157,8 @@ class ExampleInvocations(unittest.TestCase):
             },
         )
         stub("worker.prepare", self.source)
+        # The demo checkout has no committed VIPER configuration.
+        stub("environment._manifest", {})
         self.restored = replace(self.source, recovery=REPO / "recovery.tar.gz")
         stub("restore.run").side_effect = restore.run
         self.saved = {"id": VALUES["SAVE_ID"], "head": "b" * 40, "base": REVISION}

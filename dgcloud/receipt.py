@@ -1,9 +1,86 @@
 """Present one worker launch consistently for humans and scripts."""
 
 import json
+import re
 from datetime import datetime
 
-from . import accounts, latency, lifecycle, nomenclature, pricing
+from . import accounts, latency, nomenclature, pricing
+
+
+def block(title, rows):
+    """Align visible fields and keep each value with its label."""
+    fields = [(key, value) for key, value in rows if value]
+    width = max((len(key) for key, _ in fields), default=0)
+    lines = [f"  {key:<{width}}  {value}" for key, value in fields]
+    return "\n".join([title, "", *lines]) if lines else title
+
+
+def recovery_details(title, parts, *, branch="", bucket=""):
+    """Group recovery counts while retaining warnings and older worker details."""
+    git, viper, notes = [], [], []
+    sources = pointers = 0
+    for part in parts:
+        if match := re.fullmatch(r"(\d+) tracked changes?", part):
+            git.append(f"{match[1]} changed")
+        elif match := re.fullmatch(r"(\d+) untracked files?", part):
+            sources = int(match[1])
+            git.append(f"{sources} new")
+        elif match := re.fullmatch(r"(\d+) untracked VIPER pointers", part):
+            pointers = int(match[1])
+        elif match := re.fullmatch(r"(\d+) VIPER pointers?", part):
+            unit = "reference" if match[1] == "1" else "references"
+            viper.append(f"{match[1]} {unit}")
+        elif match := re.fullmatch(r"(\d+) published", part):
+            n = match[1]
+            unit = "publication" if n == "1" else "publications"
+            viper.append(f"{n}/{n} {unit} complete")
+        elif re.fullmatch(r"\d+ (retried|to retry|pending)", part):
+            viper.append(part)
+        elif part.startswith("gs://") and not bucket:
+            bucket = part
+        else:
+            notes.append(("Note", part))
+    if pointers:
+        unit = "pointer" if pointers == 1 else "pointers"
+        notes.insert(
+            0,
+            (
+                "Untracked",
+                f"{sources + pointers} total · {pointers} VIPER {unit} + {sources} other files",
+            ),
+        )
+    return block(
+        title,
+        [
+            ("Branch", branch),
+            ("Git", " · ".join(git)),
+            ("VIPER", " · ".join(viper)),
+            ("Bucket", bucket),
+            *notes,
+        ],
+    )
+
+
+def save(label, message):
+    """Render only at the terminal boundary. SSH and release consume the original."""
+    parts = message.split(" · ")
+    if parts[0] == "preview":
+        return recovery_details(f"Save preview · {label}", parts[1:])
+    if parts[0] == "Periodic saves every 5 minutes":
+        rows = [("Interval", "Every 5 minutes")]
+        for part in parts[1:]:
+            if part.startswith("notifications "):
+                rows.append(("Notifications", part.removeprefix("notifications ")))
+            else:
+                rows.append(("Last save", part.removeprefix("Save ID: ")))
+        return block(f"Autosave · {label}", rows)
+    partial = parts[0] == "partial"
+    if partial:
+        parts = parts[1:]
+    if len(parts) >= 3 and parts[0] == "saved":
+        action = "Warning: partial save for" if partial else "✓ Saved"
+        return recovery_details(f"{action} {label} · {parts[1]}", parts[2:])
+    return f"{label}  {message}"
 
 
 def show_selection(selection, *, indent=7, limit=None):
@@ -26,6 +103,8 @@ def saved_work(saved):
 
 def emit(kind, lease, direct, *, as_json=False):
     """Emit a single receipt after setup, before opening any interactive session."""
+    from . import lifecycle
+
     if as_json:
         print(json.dumps({**lease, "connect": direct}, indent=2), flush=True)
         return
@@ -85,6 +164,11 @@ def emit(kind, lease, direct, *, as_json=False):
         for message in lease["setup"]:
             label, _, value = message.partition(" · ")
             if label == "VIPER bucket":
+                field(label, value)
+            elif label == "Environment ready" and " · " in value:
+                packages, python = value.split(" · ", 1)
+                field("Environment", f"{python} · {packages}")
+            elif label in ("Automatic saves", "VIPER") and value:
                 field(label, value)
             elif label == "Libraries":
                 # Keep a distribution and its version on the same line.

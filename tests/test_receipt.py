@@ -132,3 +132,37 @@ class ReceiptTests(unittest.TestCase):
             {**self.lease, "connect": "direct command"},
         )
         self.assertNotIn("connect", self.lease)
+
+
+class SaveReceiptTests(unittest.TestCase):
+    def test_complete_save(self):
+        message = (
+            "saved · a112eed0f4ce · 35 tracked changes · 151 VIPER pointers · "
+            "9 untracked files · gs://example · 0 retried · 19 published"
+        )
+        self.assertEqual(
+            receipt.save("cpu", message),
+            "✓ Saved cpu · a112eed0f4ce\n\n"
+            "  Git     35 changed · 9 new\n"
+            "  VIPER   151 references · 0 retried · 19/19 publications complete\n"
+            "  Bucket  gs://example",
+        )
+
+    def test_untracked_total_includes_new_pointers_only(self):
+        msg = (
+            "saved · a112eed0f4ce · 35 tracked changes · 151 VIPER pointers · "
+            "9 untracked files · 22 untracked VIPER pointers · gs://example"
+        )
+        self.assertIn(
+            "31 total · 22 VIPER pointers + 9 other files", receipt.save("cpu", msg)
+        )
+
+    def test_preview_and_partial_keep_warnings(self):
+        counts = "1 tracked change · 1 VIPER pointer · 1 untracked file skipped · gs://example"
+        preview = receipt.save("gpu", f"preview · {counts} · 2 to retry · 1 pending")
+        self.assertIn("1 reference · 2 to retry · 1 pending", preview)
+        partial = receipt.save("gpu", f"partial · saved · abc · {counts}")
+        self.assertIn("partial save for gpu · abc", partial)
+        for text in (preview, partial):
+            self.assertNotIn("✓", text)
+            self.assertIn("1 untracked file skipped", text)

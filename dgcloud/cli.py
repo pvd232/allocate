@@ -979,24 +979,24 @@ def _run_configured(cli, args, settings, repo, launching):
             resource = settings.tunnel_resource(args.secret_name)
             gcp_setup.check_tunnel_secret(Cloud(settings), resource)
             settings.save_tunnel(args.secret_name)
-        default = settings.tunnel_default()
-        print(
-            receipt.block(
-                "Tunnel · Google Secret Manager",
-                [
-                    ("Account", settings.label or settings.account),
-                    ("Project", settings.project),
-                    *(
-                        (kind.upper(), secret)
-                        for kind, secret in settings.machine_tunnels.items()
-                    ),
-                    (
-                        "Default",
-                        default or "No default. Run dgcloud tunnel SECRET_NAME.",
-                    ),
-                ],
+        rows = [
+            ("Account", settings.label or settings.account),
+            ("Project", settings.project),
+        ]
+        if settings.machine_tunnels:
+            rows.extend(
+                (kind.upper(), settings.machine_tunnels.get(kind, "Not configured"))
+                for kind in ("cpu", "gpu")
             )
-        )
+        else:
+            rows.append(
+                (
+                    "Default",
+                    settings.tunnel_default()
+                    or "No default. Run dgcloud tunnel SECRET_NAME.",
+                )
+            )
+        print(receipt.block("Tunnel · Google Secret Manager", rows))
         return
     if args.kind == "access":
         return onboarding.change_access(args, settings)

@@ -72,7 +72,9 @@ class Request:
     def __post_init__(self):
         if self.kind not in ("cpu", "gpu"):
             raise ValueError("Choose cpu or gpu.")
-        if self.disk_gib is not None and (type(self.disk_gib) is not int or self.disk_gib < 10):
+        if self.disk_gib is not None and (
+            type(self.disk_gib) is not int or self.disk_gib < 10
+        ):
             raise ValueError("Invalid boot disk capacity")
         supported = CPU_CORES if self.kind == "cpu" else (GPU_MACHINE,)
         if self.machine not in supported:

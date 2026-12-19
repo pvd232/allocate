@@ -187,7 +187,9 @@ def prepare(value, branch, directory, *, bundle=True):
         archive,
         manifests,
         bucket=viper_bucket(repo, revision),
-        viper_manifest=git("show", f"{ref}:viper.toml") if "viper.toml" in paths else None,
+        viper_manifest=git("show", f"{ref}:viper.toml")
+        if "viper.toml" in paths
+        else None,
         dirty=dirty,
         user_name=_config(identity, "user.name"),
         user_email=_config(identity, "user.email"),
@@ -199,7 +201,11 @@ def size_workspace_disk(cloud, req, source, *, minimal=False):
     if minimal or not source:
         return req
     manifest = source.manifests.get("pyproject.toml")
-    config = tomllib.loads(manifest.decode()).get("tool", {}).get("dgcloud", {}) if manifest else {}
+    config = (
+        tomllib.loads(manifest.decode()).get("tool", {}).get("dgcloud", {})
+        if manifest
+        else {}
+    )
     hydrate = config.get("hydrate") is True or source.recovery is not None
     inputs = config.get("inputs", {})
     if not hydrate and not inputs:
@@ -208,16 +214,26 @@ def size_workspace_disk(cloud, req, source, *, minimal=False):
         if config.get("hydrate") or inputs:
             raise ValueError("Provisioning requires a VIPER cloud workspace")
         return req
-    _, prefix, destination = viper_settings(tomllib.loads(source.viper_manifest.decode()))
+    _, prefix, destination = viper_settings(
+        tomllib.loads(source.viper_manifest.decode())
+    )
     if destination == "local":
         if config.get("hydrate") or inputs:
             raise ValueError("Provisioning requires a VIPER cloud workspace")
         return req
     progress.stage("Sizing boot disk from VIPER metadata")
-    return replace(req, disk_gib=workspace_disk_gib(
-        cloud, source.bucket, prefix, destination, req.disk,
-        hydrate=hydrate, inputs=inputs,
-    ))
+    return replace(
+        req,
+        disk_gib=workspace_disk_gib(
+            cloud,
+            source.bucket,
+            prefix,
+            destination,
+            req.disk,
+            hydrate=hydrate,
+            inputs=inputs,
+        ),
+    )
 
 
 def tunnel_label(resource):

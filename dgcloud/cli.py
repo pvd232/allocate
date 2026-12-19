@@ -1139,7 +1139,9 @@ def launch(args, cloud, directory):
         return source, image, revision, selection, saved
 
     # Select the workspace and size its disk before checking regional quotas.
-    progress.stage("Checking project and image" if args.project else "Checking the VM image")
+    progress.stage(
+        "Checking project and image" if args.project else "Checking the VM image"
+    )
     source, image, revision, selection, saved = inputs()
     if source:
         name = (

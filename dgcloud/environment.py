@@ -2,8 +2,8 @@
 
 import json
 import re
-import shutil
 import shlex
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -376,13 +376,19 @@ def import_copies(bucket, prefix, owner, workspace):
     budget = snapshot_disk_budget((copy for _, copy in copies), objects)
     if copies:
         require_disk_space(objects, budget)
-        print(f"VIPER · disk preflight: {budget / GIB:.2f} GiB transfer budget", flush=True)
+        print(
+            f"VIPER · disk preflight: {budget / GIB:.2f} GiB transfer budget",
+            flush=True,
+        )
 
     def restore_one(item):
         # VIPER owns snapshot locks, digest checks and registry transactions.
         digest, copy = item
         import_publication_copies(
-            [copy], root=root, targets=(target,), hydrate=hydrate,
+            [copy],
+            root=root,
+            targets=(target,),
+            hydrate=hydrate,
             check_space=lambda needed: require_disk_space(objects, needed),
         )
         return digest, sum(member.bytes for member in copy.source_files)

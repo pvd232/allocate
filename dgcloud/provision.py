@@ -96,7 +96,9 @@ def inputs(bucket, prefix, owner, workspace):
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         items = list(pool.map(plan, config["inputs"].items()))
-    require_disk_space(directory, sum(blob.size for _, _, blob in items if blob is not None))
+    require_disk_space(
+        directory, sum(blob.size for _, _, blob in items if blob is not None)
+    )
     print(f"DGCLOUD_STAGE Fetching project inputs · 0/{len(items)}", flush=True)
     with ThreadPoolExecutor(max_workers=4) as pool:
         for n, _ in enumerate(pool.map(download, items), 1):

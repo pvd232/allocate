@@ -99,12 +99,18 @@ class DeploymentModes(unittest.TestCase):
 
     def test_failed_setup_does_not_replay_progress_lines(self):
         import io
-        import sys
         import subprocess
+        import sys
         from contextlib import redirect_stderr
 
         output = io.StringIO()
         with redirect_stderr(output), self.assertRaises(subprocess.CalledProcessError):
-            progress.run_setup([sys.executable, '-c', 'print("DGCLOUD_STAGE Restoring VIPER"); print("disk failure"); raise SystemExit(1)'])
-        self.assertNotIn('DGCLOUD_STAGE', output.getvalue())
-        self.assertIn('disk failure', output.getvalue())
+            progress.run_setup(
+                [
+                    sys.executable,
+                    "-c",
+                    'print("DGCLOUD_STAGE Restoring VIPER"); print("disk failure"); raise SystemExit(1)',
+                ]
+            )
+        self.assertNotIn("DGCLOUD_STAGE", output.getvalue())
+        self.assertIn("disk failure", output.getvalue())

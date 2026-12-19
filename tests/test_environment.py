@@ -111,40 +111,62 @@ class EnvironmentTests(unittest.TestCase):
         from urllib.parse import parse_qs, urlparse
 
         gib = environment.GIB
-        base = 'viper/owner/workspace/'
-        a, b, c = 'a' * 64, 'b' * 64, 'c' * 64
+        base = "viper/owner/workspace/"
+        a, b, c = "a" * 64, "b" * 64, "c" * 64
         cloud = Mock()
         cloud.call.side_effect = [
-            {'items': [{'name': base + 'blobs/' + a, 'size': str(10 * gib)}], 'nextPageToken': 'next'},
-            {'items': [{'name': base + 'blobs/' + b, 'size': str(12 * gib)}]},
-            {'items': [{'name': base + 'inputs/' + c, 'size': str(2 * gib)}]},
+            {
+                "items": [{"name": base + "blobs/" + a, "size": str(10 * gib)}],
+                "nextPageToken": "next",
+            },
+            {"items": [{"name": base + "blobs/" + b, "size": str(12 * gib)}]},
+            {"items": [{"name": base + "inputs/" + c, "size": str(2 * gib)}]},
         ]
-        self.assertEqual(environment.workspace_disk_gib(
-            cloud, 'demo-bucket', 'viper', 'viper://owner/workspace', 50,
-            hydrate=True, inputs={'input1': c, 'input2': a},
-        ), 140)
-        self.assertEqual(parse_qs(urlparse(cloud.call.call_args_list[1].args[0]).query)['pageToken'], ['next'])
+        self.assertEqual(
+            environment.workspace_disk_gib(
+                cloud,
+                "demo-bucket",
+                "viper",
+                "viper://owner/workspace",
+                50,
+                hydrate=True,
+                inputs={"input1": c, "input2": a},
+            ),
+            140,
+        )
+        self.assertEqual(
+            parse_qs(urlparse(cloud.call.call_args_list[1].args[0]).query)["pageToken"],
+            ["next"],
+        )
 
     def test_snapshot_budget_counts_cache_once_and_reserves_parallel_staging(self):
         from types import SimpleNamespace as NS
 
-        a, b = 'a' * 64, 'b' * 64
-        copies = [NS(source_files=[NS(sha256=a, bytes=9), NS(sha256=b, bytes=3)]),
-                  NS(source_files=[NS(sha256=a, bytes=9)])]
+        a, b = "a" * 64, "b" * 64
+        copies = [
+            NS(source_files=[NS(sha256=a, bytes=9), NS(sha256=b, bytes=3)]),
+            NS(source_files=[NS(sha256=a, bytes=9)]),
+        ]
         with tempfile.TemporaryDirectory() as tmp:
             objects = Path(tmp)
             self.assertEqual(environment.snapshot_disk_budget(copies, objects), 48)
             (objects / a[:2]).mkdir()
-            (objects / a[:2] / a).write_bytes(b'x' * 9)
+            (objects / a[:2] / a).write_bytes(b"x" * 9)
             self.assertEqual(environment.snapshot_disk_budget(copies, objects), 39)
 
     def test_preflight_rejects_insufficient_free_space_before_writing(self):
-        from unittest.mock import patch
         from types import SimpleNamespace as NS
+        from unittest.mock import patch
 
         gib = environment.GIB
-        with tempfile.TemporaryDirectory() as tmp:
-            with patch.object(environment.shutil, 'disk_usage', return_value=NS(free=10*gib)):
-                environment.require_disk_space(Path(tmp) / 'not-yet-created', 5*gib)
-                with self.assertRaisesRegex(RuntimeError, '10.00 GiB free, 11.00 GiB required'):
-                    environment.require_disk_space(Path(tmp), 6*gib)
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(
+                environment.shutil, "disk_usage", return_value=NS(free=10 * gib)
+            ),
+        ):
+            environment.require_disk_space(Path(tmp) / "not-yet-created", 5 * gib)
+            with self.assertRaisesRegex(
+                RuntimeError, "10.00 GiB free, 11.00 GiB required"
+            ):
+                environment.require_disk_space(Path(tmp), 6 * gib)

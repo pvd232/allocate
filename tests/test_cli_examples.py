@@ -83,6 +83,7 @@ class ExampleInvocations(unittest.TestCase):
             stub(probe, [])
         stub("network.ready", False)
         stub("network.setup", True)
+        stub("transfer.existing")
         stub("lifecycle.local_name")
         for name in ("status", "time_left", "cost"):
             handler = getattr(lifecycle, name)
@@ -455,6 +456,10 @@ class ExampleInvocations(unittest.TestCase):
                 words[words.index("--region") + 1] if "--region" in words else None,
                 "--refresh" in words,
             )
+        elif command == "scp":
+            self.effects["transfer.existing"].assert_called_once_with(
+                self.cloud, words[1], words[2], False
+            )
         elif command == "ssh":
             self.effects["lifecycle.refresh"].assert_called_once_with(
                 self.cloud, words[1], words[2] if len(words) > 2 else None
@@ -571,6 +576,22 @@ class ExampleInvocations(unittest.TestCase):
         self.effects["onboarding.run"].assert_not_called()
         self.effects["gcp_setup.initialize"].assert_not_called()
         self.effects["accounts.run"].assert_not_called()
+
+    def test_project_upload_and_preview(self):
+        for kind in ("cpu", "gpu"):
+            with patch("dgcloud.transfer.copy", return_value=None) as copy:
+                args = [kind, ".", "--duration", "1h", "--scp", str(CLI)]
+                self.launch_json(*args, "--plan")
+                copy.assert_not_called()
+                self.launch_json(*args)
+                copy.assert_called_once_with(
+                    self.cloud,
+                    self.effects["leases.admit"].return_value,
+                    CLI,
+                    ".",
+                    True,
+                    shell=False,
+                )
 
     def test_cpu_default_and_overrides(self):
         for options, model in (

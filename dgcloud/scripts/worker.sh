@@ -69,7 +69,7 @@ else
 
 branch=$2 revision=$3 origin=$4 user_name=$5 user_email=$6 match=$7 bucket=$8
 packages=()
-for command in git curl; do
+for command in git curl rsync; do
     command -v "$command" >/dev/null || packages+=("$command")
 done
 if (( ${#packages[@]} )); then

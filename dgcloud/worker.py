@@ -392,6 +392,7 @@ _MODULES = (
     "recovery",
     "restore",
     "ssh_config",
+    "transfer",
     "tunnel",
     "viper_setup",
     "worker",

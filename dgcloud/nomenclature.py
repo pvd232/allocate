@@ -12,6 +12,7 @@ TARGET = "TARGET"
 # Canonical metavar for each value-taking option.
 OPTION_METAVARS = {
     "--account": "EMAIL",
+    "--scp": "PATH",
     "--branch": "BRANCH",
     "--duration": "DURATION",
     "--flex-wait": "WAIT_DURATION",
@@ -37,6 +38,8 @@ POSITIONAL_METAVARS = {
     "project_arg": "PROJECT",
     "region": "REGION",
     "resource": "RESOURCE",
+    "source": "SOURCE",
+    "destination": "DESTINATION",
     "section": "SECTION",
     "selector": SAVE_ID,
     "target": TARGET,

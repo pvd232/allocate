@@ -165,6 +165,8 @@ def emit(kind, lease, direct, *, as_json=False):
             field("Restored", saved_work(saved))
     if key := lease.get("github_deploy_key"):
         field("GitHub", f"{key['repository']} · unattended pushes enabled")
+    elif repo := lease.get("github_parent_repository"):
+        field("GitHub", f"{repo} · parent deploy key · unattended pushes enabled")
     if lease.get("tunnel") == "ready":
         field("Tunnel", "Desktop Commander · ready")
     if lease.get("preemption_notice_seconds"):

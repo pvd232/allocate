@@ -147,6 +147,11 @@ EXAMPLES = {
         (f"cost {nomenclature.VM_NAME}", "Use a full name from dgcloud status"),
         ("cost gpu --duration 2h --json", "Read two hours of GPU costs as JSON"),
     ],
+    "scp": [
+        ("scp ./data gpu:", "Upload data into the GPU project"),
+        ("scp gpu:results/ ./results", "Download GPU results"),
+        ("scp ./data cpu:", "Upload data into the CPU project"),
+    ],
     "ssh": [
         ("ssh gpu", "Refresh the GPU shortcut"),
         ("ssh cpu", "Repair this computer’s CPU shortcut"),

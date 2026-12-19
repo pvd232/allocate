@@ -41,6 +41,7 @@ from dgcloud import (
     project,
     receipt,
     restore,
+    transfer,
     worker,
 )
 from dgcloud.capacity_advisor import Request
@@ -423,6 +424,11 @@ def _parse_command(argv):
             if kind == "cpu"
             else "auto, cuda or a named Google CUDA image",
         )
+        p.add_argument(
+            "--scp",
+            metavar="PATH",
+            help="Upload a file or directory into the checkout and connect over SSH",
+        )
         p.add_argument("--branch", help="Committed branch of the selected project")
         p.add_argument(
             "--tunnel",
@@ -654,6 +660,13 @@ def _parse_command(argv):
     )
     p.add_argument("--gcp-project", help="Use this Google Cloud project")
     p.add_argument("--json", action="store_true", help="Print JSON")
+    p = command("scp", help="Copy files to or from a running worker’s project over SSH")
+    p.add_argument("source")
+    p.add_argument("destination")
+    p.add_argument(
+        "--plan", action="store_true", help="Show the resolved worker without copying"
+    )
+    p.add_argument("--gcp-project")
     p = command(
         "ssh",
         help="Set up or repair an SSH alias",
@@ -687,7 +700,10 @@ def _parse_command(argv):
         ("Setup", ("init", "account", "project", "tunnel", "doctor")),
         ("Launch", ("cpu", "gpu", "spot")),
         ("Monitor", ("status", "time", "cost")),
-        ("Manage", ("ssh", "save", "restore", "stop", "start", "update", "release")),
+        (
+            "Manage",
+            ("ssh", "scp", "save", "restore", "stop", "start", "update", "release"),
+        ),
         ("Infrastructure", ("image", "bucket", "nat")),
     ]
     lines = []
@@ -844,6 +860,7 @@ def dispatch(cli, args):
     ):
         if (
             args.duration
+            or args.scp
             or args.branch
             or args.image
             or args.model
@@ -1014,6 +1031,8 @@ def _run_configured(cli, args, settings, repo, launching):
             return lifecycle.cost(cloud, args.targets, args.duration, **options)
         report = lifecycle.status if args.kind == "status" else lifecycle.time_left
         return report(cloud, args.targets, **options)
+    if args.kind == "scp":
+        return transfer.existing(cloud, args.source, args.destination, args.plan)
     if args.kind == "ssh":
         return lifecycle.refresh(cloud, args.target, args.name)
     if args.kind == "update":
@@ -1049,6 +1068,12 @@ def _run_configured(cli, args, settings, repo, launching):
 
 def launch(args, cloud, directory):
     """Share one pipeline from source selection through SSH for every worker."""
+    upload = getattr(args, "scp", None)
+    if upload:
+        if not args.project:
+            raise ValueError("--scp requires a project checkout")
+        upload = Path(upload).expanduser().absolute()
+        transfer.check(upload, True)
     if cloud.account == cloud.service_account and not args.plan:
         iap.verify(cloud)
     if args.tunnel and (args.plan or cloud.account != cloud.service_account):
@@ -1085,6 +1110,15 @@ def launch(args, cloud, directory):
             "Checking project and image" if args.project else "Checking the VM image"
         )
         source, image, revision, selection, saved = ready.result()
+    inherited = None
+    if (
+        source
+        and git_access._github_slug(source.origin)
+        and cloud.account == cloud.service_account
+        and not args.plan
+        and report["ranked"]
+    ):
+        inherited = deploy_keys.nested_identity(cloud, source)
     if source:
         name = (
             saved["uri"].split("/")[2]
@@ -1134,6 +1168,8 @@ def launch(args, cloud, directory):
         else image or IMAGES[args.kind]
     )
     details = {}
+    if upload:
+        details["scp"] = str(upload)
     if saved:
         details["restore"] = saved
     if source:
@@ -1183,6 +1219,8 @@ def launch(args, cloud, directory):
         else:
             slug = git_access._github_slug(args.project) if args.project else None
             show_plan(report, github=slug)
+            if upload:
+                print(f"Upload {upload} → ~/projects/{source.name}/")
         if not report["ranked"]:
             raise SystemExit(1)
         return
@@ -1200,6 +1238,8 @@ def launch(args, cloud, directory):
         buckets.ensure(cloud, details["bucket"])
     if label:
         report["tunnel_label"] = label
+    if inherited:
+        report["save_key"] = inherited.fingerprint
     archive = worker.package(directory, source)
     match = selection["match"]
     if match not in ("exact", "compatible"):
@@ -1223,7 +1263,9 @@ def launch(args, cloud, directory):
         if label:
             worker.check_tunnel(cloud, label, lease=lease)
         host = lifecycle.connection(cloud, lease)
-        if source and git_access._github_slug(source.origin):
+        if inherited:
+            deploy_keys.inherit(host, lease, inherited)
+        elif source and git_access._github_slug(source.origin):
             deploy_keys.reap(cloud, lease)
             deploy_keys.provision(host, lease, source.origin)
         messages = worker.install(
@@ -1252,6 +1294,9 @@ def launch(args, cloud, directory):
             f"Use the printed connect command or retry with dgcloud ssh {short} {name}{suffix}",
             file=sys.stderr,
         )
+
+    if upload:
+        return transfer.copy(cloud, lease, upload, ".", True, shell=not args.json)
 
 
 @contextmanager

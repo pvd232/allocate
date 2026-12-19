@@ -57,9 +57,27 @@ class DeployKeys(unittest.TestCase):
         deploy_keys.provision(self.host, self.lease, self.origin)
         current = dict(self.lease, name="dgcloud-gpu-10-2")
         cloud = Mock(project="demo")
+        cloud.call.return_value = {}
         with patch.object(leases, "resources", side_effect=[(None, {}), (None, None)]):
             deploy_keys.reap(cloud, current)
             self.assertEqual(len(self.keys), 2)
+            deploy_keys.reap(cloud, current)
+            self.assertEqual(len(self.keys), 1)
+
+    def test_keep_parent_key_until_last_child_disappears(self):
+        deploy_keys.provision(self.host, self.lease, self.origin)
+        current = dict(self.lease, name="dgcloud-gpu-10-2")
+        cloud = Mock(project="demo")
+        cloud.call.return_value = {
+            "items": {"zone": {"instances": [{"name": "child"}]}}
+        }
+        with patch.object(leases, "resources", return_value=(None, None)):
+            deploy_keys.reap(cloud, current)
+            self.assertEqual(len(self.keys), 2)
+            self.assertIn(
+                deploy_keys.fingerprint(self.public), cloud.call.call_args.args[0]
+            )
+            cloud.call.return_value = {}
             deploy_keys.reap(cloud, current)
             self.assertEqual(len(self.keys), 1)
 

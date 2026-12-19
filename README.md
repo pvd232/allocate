@@ -35,6 +35,20 @@ dgcloud gpu --spot --duration 4h
 
 Use the SSH command printed at launch. Each saved account and project has its own shortcut, such as `ssh cpu-personal-research-lab`. The short aliases `ssh cpu` and `ssh gpu` follow account and project switches made through dgcloud. After an external gcloud switch or an upgrade from Allocate, refresh an existing worker with `dgcloud ssh cpu` or `dgcloud ssh gpu`. To connect from another computer, run `dgcloud ssh cpu` or `dgcloud ssh gpu` there. For multiple matching workers, supply the full `VM_NAME` shown by `dgcloud status`. The launch receipt labels this identifier **VM name**.
 
+### Transfer files
+
+```sh
+dgcloud cpu bami --scp ./data
+dgcloud gpu bami --duration 4h --scp ./data
+dgcloud scp ./data gpu:
+dgcloud scp gpu:results/ ./results
+dgcloud scp ./data cpu: --plan
+```
+
+Launch with `--scp` to copy into the project after setup and enter SSH in an interactive terminal. Standalone `scp` uses a running worker only. Paths after the colon start in its launch checkout. Use a full VM name for multiple matches. Specify `--account NAME` to select a saved profile once. Preview with `--plan`.
+
+Transfers use rsync over the selected account’s IAP route, show progress, and leave unrelated destination files alone. Rerun a transfer to resume. Existing matching paths can be overwritten. Symlinks, Git internals, and common credential files are skipped. Only transfer data you intend to share. The regular save policy applies to completed files. Use ignored paths for disposable inputs and VIPER for durable artifacts. Untracked binaries outside those paths can make a save partial and block release.
+
 ### Git access over SSH
 
 Agent forwarding defaults to off. To use your local SSH agent on trusted CPU and GPU workers, add the following to `~/.config/dgcloud/config.toml`. Only the launching user's configuration can enable forwarding.
@@ -271,7 +285,9 @@ After an account or project switch, dgcloud reads the checkout’s committed VIP
 
 **GitHub saves.** For a GitHub origin, each complete save commits eligible working files and VIPER pointers together on the current branch. This includes staged and unstaged edits. dgcloud verifies a recovery archive first, pushes without force and checks the exact branch commit on GitHub. A failed push, incomplete publication or partial save blocks normal release. The lease deadline still applies. A local project without a GitHub origin uses archive recovery alone.
 
-CPU and GPU launches with a GitHub origin generate an Ed25519 key on the worker. The launch computer registers the public key for write access to that one repository through `gh`. This requires deploy-key administration access. Anyone able to run commands as the worker user can push to that repository. The private key stays on the worker. Saves work after you disconnect.
+CPU and GPU launches with a GitHub origin generate an Ed25519 key on the worker. The launch computer registers the public key for write access to that one repository through `gh`. This requires deploy-key administration access. Anyone able to run commands as the worker user can push to that repository. Saves work after you disconnect.
+
+For a nested launch, dgcloud verifies the attached project, original owner, launch repository and GitHub deploy-key identity. It streams that repository’s deploy key through IAP to the child so both workers can save independently of your laptop. Your personal GitHub and Google credentials stay on your computer. Launch a different repository directly from your computer. Cleanup retains the key while a dependent worker exists.
 
 Release revokes the matching key. After a Spot reclamation or lease expiry, the next GitHub launch from the same computer, account and GCP project removes keys for workers whose VM and disk are gone. Run `dgcloud release VM_NAME` to reconcile an expired worker immediately. GitHub deploy keys have no built-in expiry.
 

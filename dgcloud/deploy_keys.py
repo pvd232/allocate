@@ -1,10 +1,13 @@
 """Give one worker write access to its launch repository through a deploy key."""
 
+import hashlib
 import json
 import os
 import re
 import shlex
 import subprocess
+from pathlib import Path
+from typing import NamedTuple
 
 from . import leases, progress
 from .git_access import _github_slug
@@ -95,6 +98,24 @@ def provision(host, lease, origin):
     leases.save(lease)
 
 
+def fingerprint(public):
+    return hashlib.sha256(public.split()[1].encode()).hexdigest()[:32]
+
+
+def in_use(cloud, lease):
+    """A Spot parent can disappear before its children finish saving."""
+    from .cloud import instances
+
+    return bool(
+        instances(
+            cloud,
+            "dgcloud-save-key",
+            fingerprint(lease["github_deploy_key"]["public"]),
+            "name",
+        )
+    )
+
+
 def revoke(lease):
     """Delete only a matching key from this exact worker, including after rollback."""
     record = lease.get("github_deploy_key")
@@ -144,7 +165,10 @@ def reap(cloud, current):
                     or leases.path_for(record["name"], record["owner"]) != path
                 ):
                     raise ValueError("Invalid worker lease")
-                if leases.resources(cloud, "/zones/" + zone, path.stem) == (None, None):
+                if leases.resources(cloud, "/zones/" + zone, path.stem) == (
+                    None,
+                    None,
+                ) and not in_use(cloud, record):
                     revoke(record)
         except BlockingIOError:
             continue
@@ -159,3 +183,100 @@ def reap(cloud, current):
                 f"Warning: GitHub key cleanup deferred for {path.stem}. {exc}",
                 file=sys.stderr,
             )
+
+
+class WorkerIdentity(NamedTuple):
+    owner: str
+    project: str
+    repository: str
+    key: Path
+    info: os.stat_result
+    fingerprint: str
+
+
+def nested_identity(cloud, source):
+    """Verify the parent's immutable launch scope before reserving another VM."""
+    import tempfile
+
+    from . import git_sync, metadata, ownership, restore
+
+    owner = ownership.owner_id(cloud)
+    branch = (Path.home() / "tools/dgcloud/launch-branch").read_text().strip()
+    repository, _ = metadata.read("instance/attributes/allocate-repository")
+    if restore.repository_id(source.origin, source.name, branch) != repository:
+        raise ValueError("Launch a different GitHub repository from your computer.")
+    key = Path.home() / ".ssh/dgcloud-save"
+    if key.is_symlink() or not key.is_file() or key.stat().st_mode & 0o077:
+        raise ValueError(
+            "Missing or unsafe worker deploy key. Launch from your computer."
+        )
+    # GitHub identifies deploy keys by owner/repository. Never pass a user key.
+    slug = _github_slug(source.origin)
+    info = key.stat()
+    public = subprocess.check_output(
+        ["ssh-keygen", "-y", "-P", "", "-f", key], text=True
+    )
+    with tempfile.NamedTemporaryFile(mode="w") as hosts:
+        hosts.write(git_sync.HOST_KEY + "\n")
+        hosts.flush()
+        result = subprocess.run(
+            [
+                "ssh",
+                "-F",
+                "/dev/null",
+                "-T",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "IdentitiesOnly=yes",
+                "-o",
+                "IdentityAgent=none",
+                "-o",
+                "StrictHostKeyChecking=yes",
+                "-o",
+                "UserKnownHostsFile=" + hosts.name,
+                "-i",
+                key,
+                "git@github.com",
+            ],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=25,
+            check=False,
+        )
+    if (
+        not (result.stderr + result.stdout)
+        .casefold()
+        .startswith(f"hi {slug}!".casefold())
+    ):
+        raise RuntimeError("Could not confirm the worker GitHub deploy key for " + slug)
+    return WorkerIdentity(owner, cloud.project, slug, key, info, fingerprint(public))
+
+
+def inherit(host, lease, identity):
+    """Stream only the verified repository key to a child over authenticated IAP."""
+    owner, project, slug, key, info, label = identity
+    vm, ssh, flags = host
+    leases.check_lease(lease, vm["name"], project=project, owner=owner)
+    if vm["id"] != lease["id"] or lease.get("save_key") != label:
+        raise ValueError("Child VM identity changed")
+    command = (
+        'set -euC; test "$(hostname -s)" = ' + shlex.quote(vm["name"]) + "; "
+        'umask 077; mkdir -p "$HOME/.ssh"; key="$HOME/.ssh/dgcloud-save"; '
+        'cat > "$key"; ssh-keygen -y -P "" -f "$key" >/dev/null'
+    )
+    with key.open("rb") as stream:
+        current = os.fstat(stream.fileno())
+        if (current.st_dev, current.st_ino, current.st_ctime_ns) != (
+            info.st_dev,
+            info.st_ino,
+            info.st_ctime_ns,
+        ):
+            raise ValueError("Worker credential changed during launch")
+        subprocess.run(
+            [*ssh, "--command=" + command, *flags], stdin=stream, check=True, timeout=45
+        )
+    # Only the originating lease owns revocation.
+    lease["github_parent_repository"] = slug
+    leases.save(lease)

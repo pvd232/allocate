@@ -294,6 +294,10 @@ def release(cloud, name):
                 from . import deploy_keys
 
                 progress.stage("Revoking the worker GitHub deploy key")
+                if deploy_keys.in_use(cloud, record):
+                    raise RuntimeError(
+                        "GitHub key retained for a running child. Retry release after it finishes."
+                    )
                 deploy_keys.revoke(record)
             record["status"] = "released"
             save(record)
@@ -332,7 +336,7 @@ def admit(cloud, req, report, *, check_cancel=None):
     if req.test_image:
         record["test_image"] = True
     tunnel_label = report.get("tunnel_label")
-    for field in ("code_project", "branch", "revision", "repository_id"):
+    for field in ("code_project", "branch", "revision", "repository_id", "save_key"):
         if field in report:
             record[field] = report[field]
     if req.model == "SPOT":
@@ -402,6 +406,8 @@ def admit(cloud, req, report, *, check_cancel=None):
             tunnel_label=tunnel_label,
             queue_seconds=queue_seconds,
         )
+        if record.get("save_key"):
+            body["labels"]["dgcloud-save-key"] = record["save_key"]
         progress.stage(f"Creating {_vm_label(record)} in {zone}")
         op = cloud.call(
             f"{scope}/instances?requestId={attempt['request_id']}", "POST", body

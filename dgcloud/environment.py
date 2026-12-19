@@ -430,8 +430,22 @@ class RestoreTransfers:
         )
 
 
-def import_copies(bucket, prefix, owner, workspace):
-    """Import verified snapshot copies through the project's installed VIPER."""
+def restore_ontology(root, target, copies):
+    """Merge standalone ontology records with the project's pinned VIPER API."""
+    from viper.storage import ArtifactStore
+
+    store = ArtifactStore(root, targets=(target,))
+    restore = getattr(store, "restore_ontology", None)
+    if not callable(restore) or not hasattr(store, "discover_ontology_copies"):
+        print("VIPER · upgrade pin for exact standalone ontology recovery", flush=True)
+        return
+    print("DGCLOUD_STAGE Restoring VIPER ontology", flush=True)
+    count = restore(copies=tuple(copies))
+    print(f"VIPER · {count} ontology records restored", flush=True)
+
+
+def import_copies(bucket, prefix, owner, workspace, *, ontology_only=False):
+    """Import verified copies through the project's installed VIPER."""
     from viper.cloud import (
         GcsRepository,
         PublicationTarget,
@@ -440,7 +454,11 @@ def import_copies(bucket, prefix, owner, workspace):
         ViperCloudDestination,
     )
     from viper.serialization import document_digest
-    from viper.storage import import_publication_copies
+    from viper.storage import ArtifactStore, import_publication_copies
+
+    if ontology_only and not hasattr(ArtifactStore, "discover_ontology_copies"):
+        print("VIPER · upgrade pin for exact standalone ontology recovery", flush=True)
+        return
 
     root = Path.cwd()
     destination = ViperCloudDestination(owner=owner, workspace=workspace)
@@ -456,29 +474,15 @@ def import_copies(bucket, prefix, owner, workspace):
     config = (
         _manifest(root, "HEAD", "pyproject.toml").get("tool", {}).get("dgcloud", {})
     )
-    hydrate = config.get("hydrate") is True
+    hydrate = ontology_only or config.get("hydrate") is True
     required = set()
     manifest = root / ".viper/pointers/required.sha256"
-    if hydrate and manifest.is_file():
+    if hydrate and not ontology_only and manifest.is_file():
         required = set(manifest.read_text().splitlines())
         if not required or required - pointers.keys():
             raise ValueError("Missing or invalid required VIPER version pins")
-    print("DGCLOUD_STAGE Listing VIPER snapshots", flush=True)
-    keys = [
-        key
-        for key in cloud.provider.iter_discovery(destination, "snapshots")
-        if re.fullmatch(r"snapshots/[0-9a-f]{64}/copies/[0-9a-f]{64}\.json", key)
-    ]
 
-    def read_copy(key):
-        # Bind all metadata before downloading any file.
-        raw = cloud.provider.read_discovery(destination, key)
-        if raw is None:
-            raise RuntimeError("VIPER snapshot record disappeared during recovery")
-        copy = SnapshotCopy.model_validate_json(raw)
-        digest = document_digest(copy)
-        if key != f"snapshots/{document_digest(copy.source)}/copies/{digest}.json":
-            raise ValueError("VIPER snapshot record failed digest verification")
+    def check_pointer(digest, copy):
         pointer = pointers.get(digest)
         if pointer and not cloud.matches_copy_version(
             copy, pointer.read_text().strip()
@@ -486,10 +490,38 @@ def import_copies(bucket, prefix, owner, workspace):
             raise ValueError(f"VIPER snapshot differs from restored pointer {digest}")
         return digest, copy
 
-    with ThreadPoolExecutor(max_workers=RESTORE_WORKERS) as pool:
-        copies = list(pool.map(read_copy, keys))
-    if hydrate and (not copies or required - {digest for digest, _ in copies}):
-        raise RuntimeError("Incomplete VIPER workspace: required snapshots missing")
+    if ontology_only:
+        # Only the dedicated, authenticated pack index. Hydrate those copies
+        # once using the same disk budget, transport and generation verification.
+        print("DGCLOUD_STAGE Listing VIPER ontology packs", flush=True)
+        store = ArtifactStore(root, targets=(target,))
+        copies = [
+            check_pointer(document_digest(copy), copy)
+            for copy in store.discover_ontology_copies()
+        ]
+    else:
+        print("DGCLOUD_STAGE Listing VIPER snapshots", flush=True)
+        keys = [
+            key
+            for key in cloud.provider.iter_discovery(destination, "snapshots")
+            if re.fullmatch(r"snapshots/[0-9a-f]{64}/copies/[0-9a-f]{64}\.json", key)
+        ]
+
+        def read_copy(key):
+            # Bind all metadata before downloading any file.
+            raw = cloud.provider.read_discovery(destination, key)
+            if raw is None:
+                raise RuntimeError("VIPER snapshot record disappeared during recovery")
+            copy = SnapshotCopy.model_validate_json(raw)
+            digest = document_digest(copy)
+            if key != f"snapshots/{document_digest(copy.source)}/copies/{digest}.json":
+                raise ValueError("VIPER snapshot record failed digest verification")
+            return check_pointer(digest, copy)
+
+        with ThreadPoolExecutor(max_workers=RESTORE_WORKERS) as pool:
+            copies = list(pool.map(read_copy, keys))
+        if hydrate and (not copies or required - {digest for digest, _ in copies}):
+            raise RuntimeError("Incomplete VIPER workspace: required snapshots missing")
     objects = root / ".viper/store/objects"
     budget = snapshot_disk_budget((copy for _, copy in copies), objects)
     if copies:
@@ -524,24 +556,30 @@ def import_copies(bucket, prefix, owner, workspace):
         verified += size
         unit, divisor = ("GB", 1e9) if verified >= 1e9 else ("MB", 1e6)
         print(
-            f"DGCLOUD_STAGE Restoring VIPER · {count}/{len(keys)} snapshots · {verified / divisor:.2f} {unit} verified",
+            f"DGCLOUD_STAGE Restoring VIPER · {count}/{len(copies)} snapshots · {verified / divisor:.2f} {unit} verified",
             flush=True,
         )
 
-    print(f"DGCLOUD_STAGE Restoring VIPER · 0/{len(keys)} snapshots", flush=True)
+    print(f"DGCLOUD_STAGE Restoring VIPER · 0/{len(copies)} snapshots", flush=True)
     restore_snapshots(copies, restore_one, completed)
-    transfers.report()
-    if hydrate and (not count or required.intersection(pointers)):
+    if hydrate and not ontology_only and (not count or required.intersection(pointers)):
         missing = sorted(required.intersection(pointers))
         raise RuntimeError(
             f"Incomplete VIPER workspace, fetched {count}, missing {missing}"
         )
     print(f"VIPER · {count} snapshots restored")
-    if pointers and not required:
+    # The complete copy import above has authenticated and cached the ontology
+    # payload/index members. VIPER merges them through those same verified paths.
+    restore_ontology(root, target, (copy for _, copy in copies))
+    transfers.report()
+    if pointers and not required and not ontology_only:
         print(f"Warning: {len(pointers)} VIPER pointers unavailable in this workspace")
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--restore-ontology"]:
+        import_copies(*sys.argv[2:], ontology_only=True)
+        sys.exit(0)
     if sys.argv[1:2] == ["--import-copies"]:
         import_copies(*sys.argv[2:])
         sys.exit(0)

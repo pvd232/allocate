@@ -13,14 +13,21 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 from dataclasses import dataclass
+from inspect import signature
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from dgcloud import git_sync, progress, recovery, restore
 from dgcloud.cloud import Cloud
-from dgcloud.environment import valid_bucket_name, viper_bucket
+from dgcloud.environment import (
+    _manifest,
+    valid_bucket_name,
+    viper_bucket,
+    viper_settings,
+)
 from dgcloud.metadata import read as metadata
 from dgcloud.metadata import worker_project_number
 from dgcloud.ownership import owner_id
@@ -372,18 +379,83 @@ def retry_failed(dry_run):
         time.sleep(2)
 
 
-def publications(repo, *, dry_run=False):
-    """Check publication records and finish failed uploads during a real save."""
-    if not any((repo / ".viper/publications").glob("*/operation.json")):
+def save_viper(dry_run, expected, *, require_complete=False):
+    """Delegate to the exact operation behind viper save in the pinned runtime."""
+    from viper import api
+
+    save = getattr(api, "save", None)
+    if not callable(save) or "expected_target" not in signature(save).parameters:
+        # Older pins retain their existing journal recovery. State the boundary
+        # explicitly: these runtimes cannot save otherwise unqueued objects.
+        if require_complete:
+            return
+        print("Legacy VIPER: journal-only publication (upgrade pin for viper save)")
+        return retry_failed(dry_run)
+    from viper.cloud import GcsRepository, PublicationTarget, ViperCloudDestination
+
+    bucket, prefix, destination = expected
+    owner, workspace = destination.removeprefix("viper://").split("/")
+    target = PublicationTarget(
+        repository=GcsRepository(bucket=bucket, prefix=prefix),
+        destination=ViperCloudDestination(owner=owner, workspace=workspace),
+    )
+    result = save(
+        root=Path.cwd(), plan=dry_run, timeout_seconds=85, expected_target=target
+    )
+    expected = "plan" if dry_run else "complete"
+    records = getattr(result, "ontology_records", 0)
+    bindings = getattr(result, "ontology_bindings", 0)
+    if result.status != expected or (
+        require_complete
+        and (result.unsaved or result.pending_operations or records or bindings)
+    ):
+        raise RuntimeError("VIPER save incomplete; pause writes and retry")
+    print(
+        f"VIPER {result.status} · {result.resident} resident · "
+        f"{result.queued} queued · {records} records · {bindings} bindings"
+    )
+
+
+def publications(
+    repo, *, dry_run=False, revision=None, bucket=None, require_complete=False
+):
+    """Save all tracked objects at their launch destination, never an edited target."""
+    pinned = viper_settings(_manifest(repo, revision or "HEAD", "viper.toml"))
+    configured, prefix, destination = pinned
+    managed = bool(configured and destination != "local")
+    operations = any((repo / ".viper/publications").glob("*/operation.json"))
+    if managed:
+        path = repo / "viper.toml"
+        if path.is_symlink() or not path.is_file():
+            raise RuntimeError("VIPER launch configuration is missing")
+        working = viper_settings(tomllib.loads(path.read_text()))
+        if working != (bucket or configured, prefix, destination):
+            raise RuntimeError(
+                "VIPER destination differs from the recorded launch target"
+            )
+    elif not operations:
         return ""
     python = repo / ".venv/bin/python"
     if not python.is_file():
         raise RuntimeError(
-            "VIPER publications found but the project interpreter is missing"
+            "VIPER workspace found but the project interpreter is missing"
         )
-    mode = "--check-publications" if dry_run else "--retry-failed"
+    if managed:
+        mode = (
+            "--viper-save-verify"
+            if require_complete
+            else ("--viper-save-plan" if dry_run else "--viper-save")
+        )
+    else:
+        mode = "--check-publications" if dry_run else "--retry-failed"
     result = subprocess.run(
-        [python, "-IBu", __file__, mode],
+        [
+            python,
+            "-IBu",
+            __file__,
+            mode,
+            *((bucket or configured, prefix, destination) if managed else ()),
+        ],
         cwd=repo,
         capture_output=True,
         text=True,
@@ -392,7 +464,7 @@ def publications(repo, *, dry_run=False):
     )
     if result.returncode:
         raise RuntimeError(
-            "VIPER publication check failed or uploads remain incomplete"
+            "VIPER save or publication check incomplete. Run viper save in the project."
         )
     return result.stdout.strip()
 
@@ -449,8 +521,28 @@ def save_project(project, *, dry_run=False, automatic=False, emergency=False):
         )
     # A checkpoint preserves the active branch even when stashes block release.
     sync = git_sync.Sync()
+    try:
+        configured, _, destination = viper_settings(_manifest(repo, rev, "viper.toml"))
+        managed = bool(configured and destination != "local")
+    except (TypeError, ValueError):
+        # The publication worker will report the invalid configuration after
+        # source recovery. Never invent a cloud destination.
+        managed = False
+    if managed and not automatic:
+        # Preserve the manual branch/stash guard before causing any cloud work.
+        recovery_inputs(repo)
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-        uploads = pool.submit(publications, repo, dry_run=dry_run)
+        uploads = pool.submit(
+            publications, repo, dry_run=dry_run, revision=rev, bucket=name
+        )
+        if managed and not automatic and not dry_run:
+            progress.stage("Saving tracked VIPER objects")
+            # Include new publication pointers in this manual archive. An
+            # artifact failure must never prevent the source archive itself.
+            with contextlib.suppress(
+                RuntimeError, OSError, TypeError, ValueError, subprocess.SubprocessError
+            ):
+                uploads.result()
         with contextlib.ExitStack() as stack:
             if not dry_run:
                 lock = stack.enter_context(
@@ -498,7 +590,13 @@ def save_project(project, *, dry_run=False, automatic=False, emergency=False):
         try:
             progress.stage("Checking VIPER publications")
             result = uploads.result()
-        except (RuntimeError, OSError, subprocess.SubprocessError) as error:
+        except (
+            RuntimeError,
+            OSError,
+            TypeError,
+            ValueError,
+            subprocess.SubprocessError,
+        ) as error:
             if automatic:
                 print(f"VIPER publication check failed. {error}", file=sys.stderr)
                 if announce:
@@ -564,6 +662,21 @@ def save_project(project, *, dry_run=False, automatic=False, emergency=False):
             )
         if after[2] != before[2] and not saved.startswith("partial · "):
             saved = f"partial · {saved} · untracked files changed during save"
+        if managed and not saved.startswith("partial · "):
+            # Standalone records created during a Git archive need no operation
+            # journal yet. A read-only plan catches these before normal release.
+            try:
+                publications(
+                    repo, dry_run=True, revision=rev, bucket=name, require_complete=True
+                )
+            except (
+                RuntimeError,
+                OSError,
+                TypeError,
+                ValueError,
+                subprocess.SubprocessError,
+            ) as error:
+                raise RuntimeError(f"{saved} · {error}") from error
     return f"{saved} · {result}" if result else saved
 
 
@@ -631,6 +744,18 @@ if __name__ == "__main__":
         except (ValueError, RuntimeError) as error:
             sys.exit(str(error))
         sys.exit(0)
+    if len(sys.argv) == 5 and sys.argv[1] in (
+        "--viper-save",
+        "--viper-save-plan",
+        "--viper-save-verify",
+    ):
+        sys.exit(
+            save_viper(
+                sys.argv[1] != "--viper-save",
+                sys.argv[2:],
+                require_complete=sys.argv[1] == "--viper-save-verify",
+            )
+        )
     if sys.argv[1:] in (["--retry-failed"], ["--check-publications"]):
         sys.exit(retry_failed(sys.argv[1] == "--check-publications"))
     if len(sys.argv) == 3 and sys.argv[1] == "--checkpoint":

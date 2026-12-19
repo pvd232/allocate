@@ -36,7 +36,7 @@ On a switched branch the worker checks the origin against launch metadata and us
 
 ## What survives
 
-The archive includes the launch and saved revisions, unpublished commits descending from the launch revision, the staged and unstaged changes separately, dependency manifest hashes and valid VIPER version pointers. VIPER publishes the artifacts themselves. A save waits for publication checks. Keep the bucket and the original Git history available after deleting the worker.
+The archive includes the launch and saved revisions, unpublished commits descending from the launch revision, the staged and unstaged changes separately, dependency manifest hashes and valid VIPER version pointers. The current VIPER save API publishes all tracked objects to the recorded launch destination and skips already resident objects. Manual save finishes publication before capturing new pointers and checks for remaining work before release. Periodic and emergency saves preserve source promptly, even if VIPER is stalled; newly published pointers may enter the next archive. The verified cloud ontology remains recoverable independently of those pointers. Older pins retain their journal-only publication path. Keep the bucket and the original Git history available after deleting the worker.
 
 ### Untracked files
 
@@ -70,3 +70,5 @@ The CLI filters workers by project and launch account. Nested workers inherit th
 | AL-REQ-05F | Expose recovery through the project CLI, including previews and JSON | [RestoreCLI.test_restore_dispatch](../tests/test_restore_cli.py) | RestoreCLI.test_reject_bare_restore |
 
 Run the [source checks](../README.md#verification) from the repository root. The tests exercise real Git repositories and simulate cloud responses. Live acceptance separately requires checking the original worker and disk disappear and comparing the restored files and commit on a new worker.
+
+Normal provisioning merges standalone ontology records through the exact verified snapshot copies already imported. Ontology-only provisioning imports just the dedicated packs. Shared GCS payloads reuse their authenticated generation proofs; a changed or unverified generation requires a fresh verification. Existing disk preflight and destination checks remain in force.

@@ -307,7 +307,7 @@ After an account or project switch, dgcloud reads the checkout’s committed VIP
 | `dgcloud bucket delete BUCKET_NAME --plan` | Preview deletion of an empty managed bucket |
 | `dgcloud bucket delete BUCKET_NAME` | Delete that empty bucket |
 
-**GitHub saves.** For a GitHub origin, each complete save commits eligible working files and VIPER pointers together on the current branch. This includes staged and unstaged edits. dgcloud verifies a recovery archive first, pushes without force and checks the exact branch commit on GitHub. A failed push, incomplete publication or partial save blocks normal release. The lease deadline still applies. A local project without a GitHub origin uses archive recovery alone.
+**GitHub saves.** For a GitHub origin, each complete save commits eligible working files and the VIPER pointers present when the archive is captured on the current branch. This includes staged and unstaged edits. dgcloud verifies a recovery archive first, pushes without force and checks the exact branch commit on GitHub. A failed push, incomplete publication or partial save blocks normal release. The lease deadline still applies. A local project without a GitHub origin uses archive recovery alone.
 
 CPU and GPU launches with a GitHub origin generate an Ed25519 key on the worker. The launch computer registers the public key for write access to that one repository through `gh`. This requires deploy-key administration access. Anyone able to run commands as the worker user can push to that repository. Saves work after you disconnect.
 
@@ -332,6 +332,10 @@ dgcloud restore --list
 dgcloud restore --plan
 dgcloud restore
 ```
+
+With a current VIPER pin, every checkpoint invokes the operation behind `viper save`, including when no publication journal exists. Manual saves finish new publications before capturing the source archive and check for remaining unsaved objects before release. Periodic and emergency saves capture source immediately so a slow upload never blocks the rescue archive. Cloud discovery recovers newly completed publications even if their version pointers appear after capture; the next checkpoint includes those pointers. Older VIPER pins retain journal-only recovery until upgraded.
+
+Normal provisioning restores verified ontology records automatically. With `hydrate = true`, it merges ontology records from the same immutable copies already hydrated into the VIPER cache. Otherwise a fresh launch restores only the ontology packs. Configured inputs share verified cached bytes when available, and identical input pins share one download; mutable input files remain separate from the immutable cache. `--scp` keeps its explicit opt-out.
 
 The worker checks the active branch when the service starts, every five minutes and one minute before expiry. It skips unchanged snapshots while the verified archive remains available. Periodic saves are silent by default.
 
@@ -388,7 +392,7 @@ The cache disk keeps the virtual environment on the same filesystem as its wheel
 cache for hardlink installation. Lean toolchain and per-repository build inputs
 have separate fingerprints; Lake checks cached targets and incrementally builds
 changed components. A source revision change alone need not rebuild the image.
-A verified exact image still requires offline sync and `lake --no-build`.
+A verified exact image still requires offline sync and Lake verification in no-build mode.
 
 Use `dgcloud image build bami --with-tunnel` to prepare or explicitly refresh the
 reusable cache; automatic launches only build when no eligible cache exists.

@@ -1,9 +1,12 @@
 """Guard minimal launches, isolation, transfer previews and installer progress."""
 
+import hashlib
 import os
 import tempfile
 import unittest
+from contextlib import chdir
 from pathlib import Path
+from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch
 
 from dgcloud import config, environment, progress, provision, transfer
@@ -30,6 +33,87 @@ class DeploymentModes(unittest.TestCase):
             shell.assert_called_once()
             fetch.assert_not_called()
             run.assert_not_called()
+
+    def test_ontology_only_uses_single_recovery_command(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            python = root / ".venv/bin/python"
+            python.parent.mkdir(parents=True)
+            python.touch()
+            command = [
+                python,
+                "-IBu",
+                environment.__file__,
+                "--import-copies",
+                "demo-bucket",
+                "viper",
+                "owner",
+                "models",
+            ]
+            with (
+                chdir(root),
+                patch.dict(os.environ, DGCLOUD_SCP="0"),
+                patch.dict("sys.modules", environment=environment),
+                patch.object(environment, "_manifest", return_value={}),
+                patch.object(environment, "artifact_command", return_value=command),
+                patch.object(environment, "fetch_artifacts") as fetch,
+                patch.object(provision, "install_lean"),
+                patch.object(provision, "shell_settings"),
+            ):
+                provision.provision("test", "demo-bucket")
+                fetch.assert_called_once_with(
+                    root, [*command[:-5], "--restore-ontology", *command[-4:]]
+                )
+
+    def test_inputs_share_cloud_download_or_verified_cache(self):
+        data = b"immutable data"
+        digest = hashlib.sha256(data).hexdigest()
+        for use_cache in (False, True):
+            with (
+                self.subTest(use_cache=use_cache),
+                tempfile.TemporaryDirectory() as tmp,
+            ):
+                root = Path(tmp).resolve()
+                (root / "pyproject.toml").write_text(
+                    f'[tool.dgcloud.inputs]\na="{digest}"\nb="{digest}"\n'
+                )
+                cache = root / ".viper/store/objects" / digest[:2] / digest
+                if use_cache:
+                    cache.parent.mkdir(parents=True)
+                    cache.write_bytes(data)
+                blob = Mock(size=len(data), generation=1)
+                blob.download_to_file.side_effect = lambda stream, **kwargs: (
+                    stream.write(data)
+                )
+                storage = NS(Client=Mock())
+                bucket = storage.Client.return_value.bucket.return_value
+                bucket.blob.return_value = blob
+                modules = {
+                    "google": NS(),
+                    "google.api_core": NS(),
+                    "google.api_core.exceptions": NS(NotFound=FileNotFoundError),
+                    "google.cloud": NS(storage=storage),
+                    "environment": environment,
+                }
+                with (
+                    chdir(root),
+                    patch.dict("sys.modules", modules),
+                    patch.object(environment, "require_disk_space") as budget,
+                ):
+                    provision.inputs("demo-bucket", "viper", "owner", "models")
+                budget.assert_called_once_with(root / "inputs", 2 * len(data))
+                self.assertEqual(
+                    blob.download_to_file.call_count, 0 if use_cache else 1
+                )
+                first, second = root / "inputs/a", root / "inputs/b"
+                self.assertEqual(first.read_bytes(), data)
+                self.assertEqual(second.read_bytes(), data)
+                self.assertNotEqual(first.stat().st_ino, second.stat().st_ino)
+                first.write_bytes(b"edited")
+                self.assertEqual(second.read_bytes(), data)
+                if use_cache:
+                    bucket.blob.assert_not_called()
+                    self.assertEqual(cache.read_bytes(), data)
 
     def test_scope_and_worker_handoff(self):
         with (

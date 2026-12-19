@@ -6,7 +6,9 @@ import io
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
 from threading import Event
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from dgcloud import preempt, recovery, restore
@@ -61,6 +63,125 @@ class Preemption(WorkerCase):
         self.publish = self.enterContext(
             patch.object(preempt, "publications", return_value="")
         )
+
+    def managed(self):
+        self.config.write_text(
+            self.config.read_text()
+            + '\n[storage]\ndestination="viper://owner/models"\n'
+        )
+        git(self.repo, "commit", "-qam", "cloud destination")
+        self.revision = git(self.repo, "rev-parse", "HEAD")
+        (self.root / "launch-revision").write_text(self.revision)
+        python = self.repo / ".venv/bin/python"
+        python.parent.mkdir(parents=True)
+        python.touch()
+        with (self.repo / ".git/info/exclude").open("a") as stream:
+            stream.write("\n.venv/\n")
+        return python
+
+    def test_managed_save_without_publication_journal(self):
+        python = self.managed()
+        pinned = {
+            "viper_cloud": {"provider": "gcs", "bucket": "original-bucket"},
+            "storage": {"destination": "viper://owner/models"},
+        }
+        with (
+            patch.object(preempt, "_manifest", return_value=pinned),
+            patch.object(preempt.subprocess, "run") as run,
+        ):
+            run.return_value = subprocess.CompletedProcess([], 0, "saved", "")
+            self.assertEqual(
+                preempt.publications(self.repo, revision=self.revision), "saved"
+            )
+            self.assertEqual(
+                run.call_args.args[0],
+                [
+                    python,
+                    "-IBu",
+                    preempt.__file__,
+                    "--viper-save",
+                    "original-bucket",
+                    "viper",
+                    "viper://owner/models",
+                ],
+            )
+            self.config.write_text(
+                self.config.read_text().replace("owner/models", "owner/other")
+            )
+            run.reset_mock()
+            with self.assertRaisesRegex(RuntimeError, "recorded launch target"):
+                preempt.publications(self.repo, revision=self.revision)
+            run.assert_not_called()
+
+    def test_manual_save_captures_new_publication_pointers(self):
+        self.managed()
+        self.autosave_fixture()
+        pointer = None
+
+        def publish(*args, **kwargs):
+            nonlocal pointer
+            if kwargs.get("require_complete"):
+                self.assertTrue(kwargs["dry_run"])
+                return ""
+            pointer = self.pointer()
+            return "saved"
+
+        self.publish.side_effect = publish
+        self.assertIn("saved", preempt.save_here())
+        self.assertEqual(self.publish.call_count, 2)
+        self.assertTrue(self.archive.is_file())
+        assert pointer is not None
+        pointer.unlink()
+        git(self.repo, "restore", "file")
+        recovery.apply(self.repo, self.archive, self.revision)
+        self.assertEqual(pointer.read_text(), "f" * 64)
+
+    def test_manual_source_archive_survives_invalid_viper_settings(self):
+        self.managed()
+        self.autosave_fixture()
+        self.publish.side_effect = TypeError("invalid storage table")
+        with self.assertRaisesRegex(RuntimeError, "invalid storage table"):
+            preempt.save_here()
+        self.assertTrue(self.archive.is_file())
+        git(self.repo, "restore", "file")
+        recovery.apply(self.repo, self.archive, self.revision)
+        self.assertEqual(self.source.read_text(), "first")
+
+    def test_modern_save_verifies_unqueued_objects(self):
+        result = SimpleNamespace(
+            status="plan",
+            resident=2,
+            queued=1,
+            unsaved=1,
+            pending_operations=0,
+            ontology_records=1,
+            ontology_bindings=0,
+        )
+
+        def save(*, root, plan, timeout_seconds, expected_target):
+            self.assertEqual(root, Path.cwd())
+            self.assertTrue(plan)
+            self.assertEqual(expected_target.repository.bucket, "original-bucket")
+            self.assertEqual(expected_target.destination.workspace, "models")
+            return result
+
+        api = SimpleNamespace(save=save)
+        cloud = SimpleNamespace(
+            GcsRepository=SimpleNamespace,
+            PublicationTarget=SimpleNamespace,
+            ViperCloudDestination=SimpleNamespace,
+        )
+        with (
+            patch.dict(
+                "sys.modules", {"viper": SimpleNamespace(api=api), "viper.cloud": cloud}
+            ),
+            self.assertRaisesRegex(RuntimeError, "VIPER save incomplete"),
+        ):
+            preempt.save_viper(
+                True,
+                ("original-bucket", "viper", "viper://owner/models"),
+                require_complete=True,
+            )
 
     def test_delayed_publication(self):
         self.autosave_fixture()

@@ -4,6 +4,7 @@ import hashlib
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -64,8 +65,8 @@ def inputs(bucket, prefix, owner, workspace):
     remote = storage.Client().bucket(bucket)
     base = f"{prefix}/{owner}/{workspace}"
 
-    def plan(item):
-        name, digest = item
+    groups = {}
+    for name, digest in config["inputs"].items():
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name) or not re.fullmatch(
             r"[0-9a-f]{64}", digest
         ):
@@ -77,41 +78,74 @@ def inputs(bucket, prefix, owner, workspace):
             with path.open("rb") as stream:
                 if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
                     raise ValueError(f"Existing input differs from pin at {path}")
-            return path, digest, None
+        groups.setdefault(digest, []).append(path)
+
+    def plan(item):
+        digest, paths = item
+        missing = [path for path in paths if not path.exists()]
+        if not missing:
+            return digest, missing, None
+        existing = next((path for path in paths if path.exists()), None)
+        cache = Path.cwd() / ".viper/store/objects" / digest[:2] / digest
+        if existing is not None:
+            return digest, missing, existing
+        if cache.is_file() and cache.resolve() == cache:
+            # Hash every staged copy before exposing it. Never hardlink a mutable
+            # input to the immutable VIPER object cache or another input.
+            return digest, missing, cache
         blob = remote.blob(f"{base}/inputs/{digest}")
         try:
             blob.reload()
         except NotFound:
             blob = remote.blob(f"{base}/blobs/{digest}")
             blob.reload()
-        return path, digest, blob
+        if blob.generation is None or blob.size is None:
+            raise ValueError(f"Missing generation or size for pinned input {digest}")
+        return digest, missing, blob
 
     def download(item):
-        path, digest, blob = item
-        if blob is None:
-            return
-        print(f"Fetching {path.name}")
-        with tempfile.NamedTemporaryFile(dir=directory) as stream:
-            blob.download_to_file(stream, if_generation_match=blob.generation)
-            stream.seek(0)
-            if hashlib.file_digest(stream.file, "sha256").hexdigest() != digest:
-                raise ValueError(f"SHA-256 mismatch for {path.name}")
-            os.link(stream.name, path)
+        digest, paths, source = item
+        for path in paths:
+            print(
+                f"{'Reusing cached' if isinstance(source, Path) else 'Fetching'} {path.name}"
+            )
+            with tempfile.NamedTemporaryFile(dir=directory) as stream:
+                if isinstance(source, Path):
+                    with source.open("rb") as original:
+                        shutil.copyfileobj(original, stream)
+                    stream.flush()
+                else:
+                    source.download_to_file(
+                        stream, if_generation_match=source.generation
+                    )
+                stream.seek(0)
+                if hashlib.file_digest(stream.file, "sha256").hexdigest() != digest:
+                    raise ValueError(f"SHA-256 mismatch for {path.name}")
+                os.link(stream.name, path)
+            source = path  # Every remaining name reuses the verified local bytes.
+        return len(paths)
 
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from environment import require_disk_space
 
     with ThreadPoolExecutor(max_workers=4) as pool:
-        items = list(pool.map(plan, config["inputs"].items()))
+        items = list(pool.map(plan, groups.items()))
     require_disk_space(
-        directory, sum(blob.size for _, _, blob in items if blob is not None)
+        directory,
+        sum(
+            len(paths)
+            * (source.stat().st_size if isinstance(source, Path) else source.size)
+            for _, paths, source in items
+            if paths
+        ),
     )
-    print(f"DGCLOUD_STAGE Fetching project inputs · 0/{len(items)}", flush=True)
+    total = len(config["inputs"])
+    done = total - sum(len(paths) for _, paths, _ in items)
+    print(f"DGCLOUD_STAGE Fetching project inputs · {done}/{total}", flush=True)
     with ThreadPoolExecutor(max_workers=4) as pool:
-        for n, _ in enumerate(pool.map(download, items), 1):
-            print(
-                f"DGCLOUD_STAGE Fetching project inputs · {n}/{len(items)}", flush=True
-            )
+        for count in pool.map(download, items):
+            done += count
+            print(f"DGCLOUD_STAGE Fetching project inputs · {done}/{total}", flush=True)
 
 
 def shell_settings(root, config):
@@ -151,16 +185,25 @@ def provision(revision, bucket):
         return
     hydrate = config.get("hydrate", False)
     restore = (here.parent / "recovery.tar.gz").is_file()
+    command = None
     if hydrate or restore or config.get("inputs"):
         command = environment.artifact_command(root, revision, bucket)
         if (hydrate or config.get("inputs")) and not command:
             raise ValueError("Provisioning requires a VIPER cloud workspace")
-        if hydrate or restore:
-            environment.fetch_artifacts(root, command)
-        if config.get("inputs"):
-            subprocess.run(
-                [command[0], "-IBu", __file__, "--inputs", *command[-4:]], check=True
-            )
+    elif (root / ".venv/bin/python").is_file():
+        command = environment.artifact_command(root, revision, bucket)
+    if hydrate or restore:
+        environment.fetch_artifacts(root, command)
+    elif command:
+        # Restore only ontology metadata, without enumerating or hydrating all
+        # file snapshots when the project has not selected that policy.
+        environment.fetch_artifacts(
+            root, [*command[:-5], "--restore-ontology", *command[-4:]]
+        )
+    if config.get("inputs"):
+        subprocess.run(
+            [command[0], "-IBu", __file__, "--inputs", *command[-4:]], check=True
+        )
     shell_settings(root, config)
 
 

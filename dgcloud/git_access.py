@@ -115,6 +115,53 @@ def github_project(name):
     return f"{prefix}{slug}.git"
 
 
+def _worker_probe(repo, slug, branch, target, push, add):
+    """Check the exact save credential on its authenticated launch checkout."""
+    from . import git_sync, lifecycle, metadata, peers
+
+    worker = lifecycle.local_name()
+    if not worker:
+        return False
+    try:
+        if repo.resolve() != peers.root():
+            return False
+        if metadata.read("instance/name")[0] != worker:
+            raise ValueError("Worker identity changed")
+        launch_repo = metadata.read("instance/attributes/allocate-repository")[0]
+        launch_branch = (Path.home() / "tools/dgcloud/launch-branch").read_text().strip()
+        if not launch_repo or not launch_branch:
+            raise ValueError("Missing launch repository identity")
+        sync = git_sync.Sync()
+        sync.target(repo, launch_repo, launch_branch)
+        if sync.slug != slug:
+            raise ValueError("GitHub launch origin differs")
+        git_sync._transport(repo, slug, "ls-remote", "--refs", "refs/heads/*")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        add("read", "error", "Worker save transport could not verify the launch origin",
+            "Run dgcloud doctor git on the launch checkout.")
+        if push:
+            add("push", "error", "Worker push access unverified", "Run dgcloud doctor git --push.")
+        return True
+    add("read", "ok", "Launch repository readable using the worker save transport")
+    add("github", "ok", "Worker save identity verified for the launch repository")
+    if push:
+        if target != slug or not branch:
+            add("push", "error", "Expected the launch origin and a named branch",
+                "Check git remote -v and git branch --show-current.")
+        else:
+            try:
+                git_sync._transport(
+                    repo, slug, "push", "--dry-run", "--no-follow-tags",
+                    "--recurse-submodules=no", "HEAD:refs/heads/" + branch
+                )
+            except (OSError, ValueError, subprocess.SubprocessError):
+                add("push", "error", "Worker dry-run push failed; check branch and save access",
+                    "Run dgcloud save --plan and review the launch branch.")
+            else:
+                add("push", "ok", "Worker dry-run push succeeded for the launch repository")
+    return True
+
+
 def inspect(repo: Path, *, push=False, github_account=None) -> list[dict]:
     """Report local snapshot readiness and optionally require verified GitHub push rights."""
     checks = []
@@ -226,6 +273,18 @@ def inspect(repo: Path, *, push=False, github_account=None) -> list[dict]:
     slug = _github_slug(url)
     if credential_free_remote(url or ""):
         add("remote", "ok", f"origin ({slug})" if slug else "origin")
+        if slug:
+            from . import lifecycle
+
+            if lifecycle.local_name():
+                target = (
+                    _github_slug(
+                        git("remote", "get-url", "--push", "--all", "--", "origin")[0]
+                    )
+                    if push else None
+                )
+                if _worker_probe(repo, slug, branch, target, push, add):
+                    return checks
         refs, reason = git(
             "-c",
             "credential.interactive=false",

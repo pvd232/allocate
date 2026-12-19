@@ -583,6 +583,35 @@ def change(cloud, record, action, body=None):
     return checked(cloud, record)
 
 
+def boot_overhead(vm, record):
+    """Account for provider lease time before the reported VM boot.
+
+    The provider can start its deadline during instance provisioning. Only
+    recognize that interval when the recorded boot, schedule, and cutoff
+    establish the same lease. Earlier records without a per-boot budget can
+    establish this for their first boot only.
+    """
+    boot = timestamp(vm["lastStartTimestamp"])
+    budget = record.get("boot_budget")
+    if budget is None and not record.get("runs"):
+        budget = record.get("seconds")
+    cutoff = record.get("deadline")
+    if (
+        record.get("boot") != boot
+        or type(budget) is not int
+        or type(cutoff) is not int
+        or int(vm["scheduling"]["maxRunDuration"]["seconds"]) != budget
+        or (vm["status"] == "RUNNING" and deadline(vm) != cutoff)
+    ):
+        return 0
+    origin = cutoff - budget
+    if not 0 <= boot - origin < budget:
+        return 0
+    if vm.get("creationTimestamp") and origin < timestamp(vm["creationTimestamp"]) - 1:
+        return 0
+    return boot - origin
+
+
 def save_stop(rec, vm):
     """Record a completed boot and preserve the remaining runtime for retries."""
     budget = remaining(vm, rec)
@@ -594,7 +623,12 @@ def save_stop(rec, vm):
         if vm.get("lastStopTimestamp")
         else int(time.time())
     )
-    rec.setdefault("runs", {}).setdefault(str(boot), end)
+    runs = rec.setdefault("runs", {})
+    if str(boot) not in runs:
+        overhead = boot_overhead(vm, rec)
+        if overhead:
+            rec.setdefault("boot_overheads", {})[str(boot)] = overhead
+        runs[str(boot)] = end
     rec.update(
         status="stopped",
         remaining=budget,
@@ -623,16 +657,23 @@ def runtime_schedule(current, budget):
 
 
 def consumed_runtime(vm, record, *, now=None):
-    """Sum completed boots and the current boot once each."""
+    """Sum provider-budget consumption across completed and current boots."""
     now = int(time.time()) if now is None else now
     runs = record.get("runs", {})
     if not isinstance(runs, dict):
         raise TypeError("Invalid recorded VM runtime history.")
+    overheads = record.get("boot_overheads", {})
+    if (
+        not isinstance(overheads, dict)
+        or not overheads.keys() <= runs.keys()
+        or any(type(value) is not int or value < 0 for value in overheads.values())
+    ):
+        raise RuntimeError("Invalid recorded VM provisioning history.")
     total = 0
     for boot, stopped in runs.items():
         if not str(boot).isdecimal() or type(stopped) is not int or stopped < int(boot):
             raise RuntimeError("Invalid recorded VM runtime history.")
-        total += stopped - int(boot)
+        total += stopped - int(boot) + overheads.get(boot, 0)
     if vm.get("lastStartTimestamp"):
         boot = timestamp(vm["lastStartTimestamp"])
         if str(boot) not in runs:
@@ -644,7 +685,7 @@ def consumed_runtime(vm, record, *, now=None):
                 raise RuntimeError("Cannot establish current VM runtime.")
             if not boot <= end <= now:
                 raise RuntimeError("Invalid current VM runtime.")
-            total += end - boot
+            total += end - boot + boot_overhead(vm, record)
     return total
 
 
@@ -802,6 +843,7 @@ def start(cloud, rec, vm):
     rec.update(
         status="allocated",
         boot=timestamp(vm["lastStartTimestamp"]),
+        boot_budget=int(vm["scheduling"]["maxRunDuration"]["seconds"]),
         deadline=new_deadline,
     )
     rec.pop("remaining", None)

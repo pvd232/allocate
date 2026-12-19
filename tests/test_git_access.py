@@ -168,6 +168,37 @@ class GitAccessTests(unittest.TestCase):
                         rows[name]["fix"], r"--edit|set-url|remote add|git commit"
                     )
 
+    def test_worker_probe_checks_scoped_transport_and_never_pushes(self):
+        from dgcloud.git_access import _worker_probe
+
+        def metadata(path):
+            return ("dgcloud-cpu-1-2" if path == "instance/name" else "a" * 64, None)
+
+        rows = []
+        repo = Path("checkout").resolve()
+        with (
+            patch("dgcloud.lifecycle.local_name", return_value="dgcloud-cpu-1-2"),
+            patch("dgcloud.peers.root", return_value=repo),
+            patch("dgcloud.metadata.read", side_effect=metadata),
+            patch.object(Path, "read_text", return_value="main"),
+            patch("dgcloud.git_sync.Sync") as sync,
+            patch("dgcloud.git_sync._transport", return_value=b"") as transport,
+        ):
+            sync.return_value.slug = "example/project"
+            self.assertTrue(_worker_probe(repo, "example/project", "main",
+                                          "example/project", True, lambda *v: rows.append(v)))
+            self.assertEqual([r[1] for r in rows], ["ok", "ok", "ok"])
+            self.assertEqual(transport.call_args.args[2:],
+                             ("push", "--dry-run", "--no-follow-tags",
+                              "--recurse-submodules=no", "HEAD:refs/heads/main"))
+            transport.reset_mock()
+            rows.clear()
+            _worker_probe(repo, "example/project", "main", "example/other", True,
+                          lambda *v: rows.append(v))
+            self.assertEqual(rows[-1][1], "error")
+            transport.assert_called_once_with(repo, "example/project", "ls-remote",
+                                              "--refs", "refs/heads/*")
+
     def test_push_timeout(self):
         """A slow permission check leaves the verified account intact."""
         self.answers[".permissions.push"] = subprocess.TimeoutExpired("gh", 10)

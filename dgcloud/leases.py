@@ -576,6 +576,7 @@ def admit(cloud, req, report, *, check_cancel=None):
             ):
                 raise RuntimeError("Expected one L4")
             record["boot"] = timestamp(vm["lastStartTimestamp"])
+            record["boot_budget"] = req.seconds
             record["deadline"] = deadline(vm)
             # Recheck in case a previous gateway retired while this VM was starting.
             record["network"] = network.ensure(cloud, region, req.nat)

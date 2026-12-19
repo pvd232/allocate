@@ -193,6 +193,54 @@ class UpdateRuntimeTests(unittest.TestCase):
             lc.update_runtime(self.cloud, "cpu", 5400, restart=True)
         self.assertEqual(self.calls, [])
 
+    def test_slow_provisioning_charges_provider_cutoff_across_boots(self):
+        # Google started the 3600-second lease at 920, though it reports the
+        # machine boot at 1000. At 1600 the lease has spent 680 seconds.
+        self.record["deadline"] = 4520
+        self.vm.update(
+            creationTimestamp=at(920),
+            resourceStatus={"scheduling": {"terminationTimestamp": at(4520)}},
+        )
+        leases.save(self.record)
+        self.assertEqual(lc.consumed_runtime(self.vm, self.record), 680)
+        lc.update_runtime(self.cloud, "cpu", 5400, plan=True)
+        self.assertIn("remaining 00:48:40 -> 01:18:40", self.out.getvalue())
+        self.assertEqual(self.calls, [])
+        # The stopped provider can omit the termination timestamp. The
+        # admitted cutoff remains the controlling upper bound.
+        previous = self.cloud.call.side_effect
+
+        def post(url, method="GET", body=None):
+            reply = previous(url, method, body)
+            if "/stop?" in url:
+                self.vm.pop("resourceStatus", None)
+            elif "/start?" in url:
+                self.vm["resourceStatus"] = {"scheduling": {
+                    "terminationTimestamp": at(1600 + 4720 - 40)
+                }}
+            return reply
+
+        self.cloud.call.side_effect = post
+        lc.update_runtime(self.cloud, "cpu", 5400, restart=True)
+        record = self.updated()
+        self.assertEqual(record["boot_overheads"], {"1000": 80})
+        self.assertEqual(record["runs"], {"1000": 1600})
+        self.assertEqual(record["boot_budget"], 4720)
+        self.assertEqual(lc.consumed_runtime(self.vm, record), 720)
+        self.assertEqual(lc.remaining(self.vm, record), 4680)
+        lc.update_runtime(self.cloud, "cpu", 7200, plan=True)
+        self.assertEqual(len(self.calls), 3)
+
+    def test_unrecorded_provider_cutoff_changes_remain_rejected(self):
+        self.vm["creationTimestamp"] = at(920)
+        self.vm["resourceStatus"] = {
+            "scheduling": {"terminationTimestamp": at(4520)}
+        }
+        # The launch record did not authenticate that cutoff.
+        with self.assertRaisesRegex(RuntimeError, "differs from the lease"):
+            lc.update_runtime(self.cloud, "cpu", 5400, restart=True)
+        self.assertEqual(self.calls, [])
+
     def test_schedule_drift_fails_closed(self):
         self.vm["scheduling"]["maxRunDuration"]["seconds"] = "1800"
         with self.assertRaisesRegex(RuntimeError, "differs from the lease"):

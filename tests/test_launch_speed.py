@@ -223,6 +223,30 @@ class RegionalTests(unittest.TestCase):
             leases.release(self.cloud, record["name"])["status"], "released"
         )
 
+    def test_spot_tries_the_fast_ranked_zone_then_regional_after_stockout(self):
+        req = replace(self.req, model="SPOT", seconds=3600)
+        report = {
+            **self.report,
+            "ranked": [
+                placement("us-east4-a"),
+                placement("us-east4-b"),
+                placement("us-east4-c"),
+            ],
+        }
+        record = leases.admit(self.cloud, req, report)
+        self.assertEqual(record["zone"], "us-east4-a")
+        self.assertEqual(len(self.cloud.attempts), 1)
+        self.assertNotIn("bulkInsert", self.cloud.attempts[0])
+        leases.release(self.cloud, record["name"])
+        self.cloud.attempts.clear()
+        self.cloud.failure = "ZONE_RESOURCE_POOL_EXHAUSTED"
+        record = leases.admit(self.cloud, req, report)
+        self.assertEqual(record["zone"], "us-east4-c")
+        self.assertEqual(len(self.cloud.attempts), 2)
+        self.assertNotIn("bulkInsert", self.cloud.attempts[0])
+        self.assertIn("bulkInsert", self.cloud.attempts[1])
+        leases.release(self.cloud, record["name"])
+
     def test_definitive_rejection_falls_back_but_uncertainty_does_not(self):
         self.cloud.regional_error = ApiError(403, "regional permission denied")
         record = leases.admit(self.cloud, self.req, self.report)

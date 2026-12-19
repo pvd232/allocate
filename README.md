@@ -386,9 +386,13 @@ locked sync. Each launch authenticates the selected source and the exact VIPER
 pin independently of the environment cache.
 
 For a regular GPU launch with several eligible zones in one region, the
-provider can admit one GPU directly in that region. A definitive regional
-rejection falls back to the ranked zones only after checking that no VM or
-disk was created. Unresolved requests stop instead of risking duplicate VMs.
+provider can admit one GPU directly in that region. A ranked Spot launch
+tries its best forecast zone first: measured regional insertion was slower
+than a successful single-zone insert. Standard launches and Spot retries
+after a confirmed stockout use regional admission when multiple eligible zones
+remain. A definitive regional rejection falls back to ranked zones only after
+checking that no VM or disk was created. Unresolved requests stop instead of
+risking duplicate VMs.
 
 A recent verified project image is reusable across changed source revisions and
 locks: CPU launches boot it directly, GPU launches retain the native NVIDIA CUDA

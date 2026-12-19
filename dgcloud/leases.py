@@ -607,9 +607,13 @@ def admit(cloud, req, report, *, check_cancel=None):
             and row["zone"] not in tried
             and time.time() - row["checked_at"] < advisor.ADVICE_TTL
         ]
+        # A healthy Spot forecast has a ranked zone and a cheaper single insert.
+        # Use regional admission for unranked Standard capacity or after a
+        # verified Spot stockout, when one provider request can avoid more retries.
         regional = (
             req.kind == "gpu"
             and req.model != "FLEX_START"
+            and (req.model == "STANDARD" or bool(tried))
             and req.prefer_ready_network
             and region not in regional_tried
             and len(candidates) > 1

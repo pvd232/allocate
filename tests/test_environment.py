@@ -170,3 +170,17 @@ class EnvironmentTests(unittest.TestCase):
                 RuntimeError, "10.00 GiB free, 11.00 GiB required"
             ):
                 environment.require_disk_space(Path(tmp), 6 * gib)
+
+
+def test_recovery_syncs_catalog_once_after_success(tmp_path):
+    from unittest.mock import patch, Mock, call
+    from dgcloud import environment
+    import sys
+
+    command = ["python", "recover"]
+    with patch.object(environment.subprocess, "run", return_value=Mock(returncode=0)) as run:
+        environment.fetch_artifacts(tmp_path, command)
+    assert run.call_args_list == [
+        call(command, cwd=tmp_path, stdout=sys.stderr, check=False),
+        call(["python", "-IBu", "-m", "viper.cli", "catalog-sync"], cwd=tmp_path, stdout=sys.stderr, check=False),
+    ]

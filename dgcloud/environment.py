@@ -316,6 +316,16 @@ def fetch_artifacts(repo, command):
     result = subprocess.run(command, cwd=repo, stdout=sys.stderr, check=False)
     if result.returncode:
         raise RuntimeError("Git restored, but VIPER artifact recovery failed")
+    print("DGCLOUD_STAGE Synchronizing VIPER artifact catalog", flush=True)
+    catalog = subprocess.run(
+        [command[0], "-IBu", "-m", "viper.cli", "catalog-sync"],
+        cwd=repo,
+        stdout=sys.stderr,
+        check=False,
+    )
+    if catalog.returncode:
+        # Recovery is durable even when a historical record prevents indexing.
+        print("Warning: VIPER catalog sync incomplete; retry viper catalog-sync", file=sys.stderr, flush=True)
 
 
 def restore_snapshots(copies, restore_one, completed):

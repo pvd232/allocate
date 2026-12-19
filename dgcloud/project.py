@@ -573,12 +573,17 @@ def resolve(
     candidates = {
         i["name"]: i
         for i in inventory(cloud)
-        if _selectable(i, family, with_tunnel) and choice in ("auto", slug, i["name"])
+        if _selectable(i, family, with_tunnel or seed.MARKER in manifests)
+        and choice in ("auto", slug, i["name"])
     }
     variants = [(name, files)]
-    if with_tunnel:
+    if with_tunnel or seed.MARKER in manifests:
         cached = tunnel_files(files)
-        variants.insert(0, (f"{family}-{digest(base, cached)}", cached))
+        variant = (f"{family}-{digest(base, cached)}", cached)
+        if with_tunnel:
+            variants.insert(0, variant)
+        else:
+            variants.append(variant)
     if with_tunnel and choice == "auto":
         variants = variants[:1]
         name, files = variants[0]

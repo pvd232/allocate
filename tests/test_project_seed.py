@@ -146,6 +146,37 @@ class ProjectSeed(unittest.TestCase):
                 "exact",
             )
 
+    def test_tunnel_seed_is_exact_with_or_without_tunnel(self):
+        manifests = {
+            "pyproject.toml": b'[project]\nname="demo"',
+            "uv.lock": b"lock",
+            ".python-version": b"3.14",
+            seed.MARKER: b"{}",
+        }
+        base = {"id": "42"}
+        name, _, files = project.image_spec(
+            Mock(call=Mock(return_value=base)), "demo", manifests, with_tunnel=True
+        )
+        image = {
+            "name": name,
+            "family": "allocate-demo-cpu",
+            "status": "READY",
+            "selfLink": "images/" + name,
+            "creationTimestamp": "2026-12-19",
+            "labels": {
+                "managed-by": "allocate",
+                "verified": "yes",
+                "tunnel": "yes",
+                "runtime": project.runtime_key(base, files),
+            },
+        }
+        for tunnel in (False, True):
+            cloud = Mock(call=Mock(side_effect=[base, {"items": [image]}]))
+            result = project.selection(
+                cloud, "demo", manifests, "a" * 40, with_tunnel=tunnel
+            )
+            self.assertEqual((result["match"], result["image"]), ("exact", name))
+
     def test_missing_exact_seed_is_a_failure(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "absent"

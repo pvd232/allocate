@@ -48,6 +48,17 @@ class Tunnel(unittest.TestCase):
                 settings.save_tunnel(value)
             self.assertNotIn(value, str(err.exception))
 
+    def test_partial_machine_defaults_do_not_block_untunneled_launches(self):
+        settings = config.Settings(
+            project="secret-project", account="lab@example.org", label="lab",
+            machine_tunnels={"cpu": "cpu-secret"},
+        )
+        self.assertIsNone(settings.machine_tunnel("gpu", None))
+        self.assertIn("/cpu-secret/", settings.machine_tunnel("cpu", True))
+        self.assertIn("/gpu-secret/", settings.machine_tunnel("gpu", "gpu-secret"))
+        with self.assertRaisesRegex(ValueError, "No GPU tunnel.*--no-tunnel"):
+            settings.machine_tunnel("gpu", True)
+
     def test_version_metadata_only(self):
         cloud = Mock()
         cloud.call.return_value = {"state": "ENABLED"}

@@ -65,14 +65,24 @@ def ensure(cloud, name, *, create=True):
     if not valid_bucket_name(name):
         raise ValueError("Invalid bucket name")
     url = f"{project.STORAGE}/{name}"
-    if create:
+    worker = cloud.account == cloud.service_account
+    if create and not worker:
         info = project.bucket(cloud, name, labels=labels(cloud))
     else:
-        info = cloud.call(url)
+        try:
+            info = cloud.call(url)
+        except ApiError as error:
+            if not worker or error.status not in (403, 404):
+                raise
+            raise RuntimeError(
+                f"Worker cannot verify gs://{name} (HTTP {error.status}). "
+                f"Run dgcloud bucket create {name} from the launch account "
+                f"in {cloud.project} first."
+            ) from error
         project.verify_bucket(name, info, project.project_number(cloud))
     if not _managed(cloud, info):
         raise ValueError(f"gs://{name} is not managed by dgcloud")
-    if cloud.account == cloud.service_account:
+    if worker:
         project.check_recovery_bucket(cloud, name, worker=True)
         return info
     member = "serviceAccount:" + cloud.service_account
@@ -93,6 +103,12 @@ def ensure(cloud, name, *, create=True):
         if not policy.get("etag"):
             raise ValueError("Missing bucket policy version")
         cloud.call(url + "/iam", "PUT", policy)
+        # Updating IAM may advance the bucket's metageneration. Retain the
+        # conditional lifecycle write, but bind it to the current metadata.
+        info = cloud.call(url)
+        project.verify_bucket(name, info, project.project_number(cloud))
+        if not _managed(cloud, info):
+            raise ValueError(f"gs://{name} is not managed by dgcloud")
     return expire_saves(cloud, info)
 
 

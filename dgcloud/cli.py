@@ -615,8 +615,8 @@ def _parse_command(argv):
                 help="Look back from now, capped at VM creation. Use s, m, h or d (default: current session)",
             )
     p = command(
-        "update",
-        help="Update a worker's cumulative lease runtime",
+        "renew",
+        help="Renew a worker's cumulative lease runtime",
         description=(
             "Change the total runtime budget across all boots of one worker. "
             "Google Cloud updates scheduling on stopped VMs. Use --restart to "
@@ -720,7 +720,7 @@ def _parse_command(argv):
         ("Monitor", ("status", "time", "cost")),
         (
             "Manage",
-            ("ssh", "scp", "save", "restore", "stop", "start", "update", "release"),
+            ("ssh", "scp", "save", "restore", "stop", "start", "renew", "release"),
         ),
         ("Infrastructure", ("image", "bucket", "nat")),
     ]
@@ -864,7 +864,7 @@ def dispatch(cli, args):
                 **({"mode": args.save_mode} if args.save_mode else {}),
             )
     if (
-        args.kind in ("start", "stop", "update", "release")
+        args.kind in ("start", "stop", "renew", "release")
         and args.target not in lifecycle.WORKLOAD
         and not re.fullmatch(
             r"(?:dgcloud|allocate)-(?:gpu|cpu)-[0-9]+-[0-9]+", args.target
@@ -1071,7 +1071,7 @@ def _run_configured(cli, args, settings, repo, launching):
                 raise ValueError("No matching worker")
             return peers.pair(cloud, vm["name"], enable_shell=True)
         return lifecycle.refresh(cloud, args.target, args.name)
-    if args.kind == "update":
+    if args.kind == "renew":
         return lifecycle.update_runtime(
             cloud, args.target, args.duration, plan=args.plan, restart=args.restart
         )

@@ -158,6 +158,7 @@ EXAMPLES = {
         ("scp ./data cpu:", "Upload data into the CPU project"),
     ],
     "ssh": [
+        ("ssh gpu --pair-shell", "Grant mutual shell access to matching workers"),
         ("ssh gpu", "Refresh the GPU shortcut"),
         ("ssh cpu", "Repair this computer’s CPU shortcut"),
         (f"ssh gpu {nomenclature.VM_NAME}", "Choose one GPU from dgcloud status"),
@@ -203,15 +204,15 @@ EXAMPLES = {
         ("start gpu", "Resume the GPU with its remaining time"),
         (f"start {nomenclature.VM_NAME}", "Restart a specific stopped worker"),
     ],
-    "update": [
-        ("update gpu --duration 6h --plan", "Preview a six-hour total lease"),
+    "renew": [
+        ("renew gpu --duration 6h --plan", "Preview a six-hour total lease"),
         (
-            "update gpu --duration 6h --restart",
+            "renew gpu --duration 6h --restart",
             "Stop and restart to apply to a running GPU",
         ),
-        ("update cpu --duration 2h", "Change an already stopped CPU lease"),
+        ("renew cpu --duration 2h", "Change an already stopped CPU lease"),
         (
-            f"update {nomenclature.VM_NAME} --duration 3h --plan",
+            f"renew {nomenclature.VM_NAME} --duration 3h --plan",
             "Target the exact VM name from status",
         ),
     ],
@@ -282,6 +283,8 @@ EXAMPLES = {
         ("image update . --branch main", "Refresh the cache for main"),
     ],
     "image verify": [
+        ("image verify . --cpu --branch main", "Verify a committed CPU environment"),
+        ("image verify . --with-tunnel --verbose", "Verify the tool cache and show setup logs"),
         (
             "image verify . --region us-west4",
             "Run the temporary GPU verifier and remove its disks",

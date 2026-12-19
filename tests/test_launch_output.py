@@ -207,4 +207,9 @@ class SetupOutput(unittest.TestCase):
                     text=True,
                 )
                 self.assertEqual(result.returncode, status)
-                self.assertEqual(result.stderr, "syncing\n")
+                self.assertEqual(
+                    result.stderr,
+                    "syncing\n"
+                    if status == 0
+                    else "syncing\nSynchronizing missing locked Python packages.\nsyncing\n",
+                )

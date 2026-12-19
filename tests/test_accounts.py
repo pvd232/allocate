@@ -194,7 +194,7 @@ class Accounts(unittest.TestCase):
                 "save cpu --status",
                 "stop cpu",
                 "start cpu",
-                "update cpu --duration 2h",
+                "renew cpu --duration 2h",
                 "restore --all",
                 "bucket list",
                 "image list",

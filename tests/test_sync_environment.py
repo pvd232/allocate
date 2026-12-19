@@ -23,8 +23,8 @@ class CachePolicy(unittest.TestCase):
             ("exact", "", ["1"]),
             ("exact", "offline", ["1", "online"]),
             ("exact", "always", ["1", "online"]),
-            ("compatible", "offline", ["online"]),
-            ("compatible", "always", ["online"]),
+            ("compatible", "offline", ["1", "online"]),
+            ("compatible", "always", ["1", "online"]),
             ("fallback", "", ["online"]),
         ):
             with (
@@ -49,7 +49,10 @@ class CachePolicy(unittest.TestCase):
                     "Environment ready" in result.stdout, failure != "always"
                 )
                 self.assertEqual("Install failed" in result.stderr, failure == "always")
-                self.assertEqual("Retrying" in result.stderr, len(attempts) == 2)
+                self.assertEqual(
+                    "Synchronizing missing locked Python packages." in result.stderr,
+                    len(attempts) == 2,
+                )
 
     def test_unknown_match_stops_before_installer(self):
         with tempfile.TemporaryDirectory() as root:

@@ -90,6 +90,7 @@ class ExampleInvocations(unittest.TestCase):
             stub("lifecycle." + name).side_effect = handler
         stub("lifecycle.local", {})
         stub("lifecycle.update_runtime")
+        stub("peers.pair")
         stub(
             "lifecycle.inventory",
             [
@@ -405,7 +406,7 @@ class ExampleInvocations(unittest.TestCase):
                 *([seconds] if command == "cost" else []),
                 **({"as_json": True} if "--json" in words else {}),
             )
-        elif command == "update":
+        elif command == "renew":
             self.effects["lifecycle.update_runtime"].assert_called_once_with(
                 self.cloud,
                 words[1],
@@ -469,9 +470,15 @@ class ExampleInvocations(unittest.TestCase):
                 self.cloud, words[1], words[2], "--plan" in words
             )
         elif command == "ssh":
-            self.effects["lifecycle.refresh"].assert_called_once_with(
-                self.cloud, words[1], words[2] if len(words) > 2 else None
-            )
+            if "--pair-shell" in words:
+                self.effects["peers.pair"].assert_called_once_with(
+                    self.cloud, VALUES["VM_NAME"], enable_shell=True
+                )
+                self.effects["lifecycle.refresh"].assert_not_called()
+            else:
+                self.effects["lifecycle.refresh"].assert_called_once_with(
+                    self.cloud, words[1], words[2] if len(words) > 2 else None
+                )
         else:
             self.fail(f"Missing dispatch check for {command}")
         if (

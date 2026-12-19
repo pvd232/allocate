@@ -7,6 +7,7 @@ from contextlib import redirect_stdout
 from unittest.mock import Mock, patch
 
 from dgcloud import buckets, project
+from dgcloud.cloud import ApiError
 from dgcloud.cli import parse_cli
 from tests.test_project import STORE
 
@@ -105,6 +106,8 @@ class BucketTests(unittest.TestCase):
             self.info,
             policy,
             {},
+            dict(self.info, metageneration="4"),
+            self.number,
             self.info,
             self.info,
             self.number,
@@ -125,8 +128,17 @@ class BucketTests(unittest.TestCase):
         self.assertIn("user:other@example.org", policy["bindings"][0]["members"])
         for binding in policy["bindings"]:
             self.assertIn("serviceAccount:worker@example.org", binding["members"])
+        self.assertIn("ifMetagenerationMatch=4", calls[8].args[0])
         self.run_cli("update")
-        self.assertEqual(self.cloud.call.call_count, 11)
+        self.assertEqual(self.cloud.call.call_count, 13)
+
+    def test_worker_refuses_unprepared_default_before_bucket_creation(self):
+        self.cloud.account = self.cloud.service_account
+        self.cloud.call.side_effect = ApiError(404, "Missing")
+        with patch.object(buckets, "labels", return_value=self.info["labels"]):
+            with self.assertRaisesRegex(RuntimeError, "from the launch account"):
+                buckets.ensure(self.cloud, self.name)
+        self.cloud.call.assert_called_once_with(project.STORAGE + "/" + self.name)
 
     def test_expiry_only_changes_own_recovery_prefix(self):
         other = {

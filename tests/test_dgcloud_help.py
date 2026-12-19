@@ -83,6 +83,13 @@ class DgcloudHelpTests(unittest.TestCase):
         """Version lookup is available even before the first initialization."""
         self.assertEqual(self.invoke("--version"), f"dgcloud {__version__}\n")
 
+    def test_renew_replaces_top_level_update(self):
+        """The lease command is renew; image and bucket update keep their names."""
+        self.assertIn("usage: dgcloud renew ", self.invoke("renew", "--help"))
+        self.assertIn("Unknown command 'update'", self.invoke("update", "--help", code=2))
+        self.assertIn("usage: dgcloud image ", self.invoke("image", "update", "--help"))
+        self.assertIn("usage: dgcloud bucket update ", self.invoke("bucket", "update", "--help"))
+
     def test_registered_commands_and_help_forms(self):
         """Every command, alias and public flag belongs in a runnable example."""
         root, _ = runpy.run_path(str(CLI))["parse_cli"](["cpu"])

@@ -717,7 +717,7 @@ def update_runtime(cloud, target, seconds, *, plan=False, restart=False):
                 raise RuntimeError(
                     f"{name} is running. Updating requires stopping running processes and "
                     "restarting the VM; Spot capacity might be lost. Preview with "
-                    f"dgcloud update {name} --duration {seconds}s --plan "
+                    f"dgcloud renew {name} --duration {seconds}s --plan "
                     "and explicitly use --restart to proceed."
                 )
             # Stop with the existing verified operation, preserving the disk.

@@ -7,12 +7,12 @@ import shutil
 import subprocess
 import tarfile
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from . import config, progress, project
 from .cloud import instances
-from .environment import viper_bucket
+from .environment import viper_bucket, viper_settings, workspace_disk_gib
 from .leases import IMAGES, matches_resource
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,6 +41,7 @@ class Source:
     user_name: str = ""
     user_email: str = ""
     recovery: Path | None = None
+    viper_manifest: bytes | None = None
 
 
 def credential_free_remote(value):
@@ -186,10 +187,37 @@ def prepare(value, branch, directory, *, bundle=True):
         archive,
         manifests,
         bucket=viper_bucket(repo, revision),
+        viper_manifest=git("show", f"{ref}:viper.toml") if "viper.toml" in paths else None,
         dirty=dirty,
         user_name=_config(identity, "user.name"),
         user_email=_config(identity, "user.email"),
     )
+
+
+def size_workspace_disk(cloud, req, source, *, minimal=False):
+    """Budget a worker before checking quotas or allocating its boot disk."""
+    if minimal or not source:
+        return req
+    manifest = source.manifests.get("pyproject.toml")
+    config = tomllib.loads(manifest.decode()).get("tool", {}).get("dgcloud", {}) if manifest else {}
+    hydrate = config.get("hydrate") is True or source.recovery is not None
+    inputs = config.get("inputs", {})
+    if not hydrate and not inputs:
+        return req
+    if source.viper_manifest is None:
+        if config.get("hydrate") or inputs:
+            raise ValueError("Provisioning requires a VIPER cloud workspace")
+        return req
+    _, prefix, destination = viper_settings(tomllib.loads(source.viper_manifest.decode()))
+    if destination == "local":
+        if config.get("hydrate") or inputs:
+            raise ValueError("Provisioning requires a VIPER cloud workspace")
+        return req
+    progress.stage("Sizing boot disk from VIPER metadata")
+    return replace(req, disk_gib=workspace_disk_gib(
+        cloud, source.bucket, prefix, destination, req.disk,
+        hydrate=hydrate, inputs=inputs,
+    ))
 
 
 def tunnel_label(resource):

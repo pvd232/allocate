@@ -176,6 +176,8 @@ def emit(kind, lease, direct, *, as_json=False):
     if lease.get("build_source"):
         field("Build source", lease["build_source"])
     field(nomenclature.GCP_INSTANCE_ID_LABEL, lease["id"])
+    if "boot_disk_gib" in lease:
+        field("Boot disk", f"{lease['boot_disk_gib']} GiB")
     field("Boot disk ID", lease["disk_id"])
     field("Lease ID", lease["lease"])
 

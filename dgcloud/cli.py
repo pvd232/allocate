@@ -9,7 +9,6 @@ import signal
 import subprocess
 import sys
 import tempfile
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, redirect_stdout
 from dataclasses import replace
 from functools import partial
@@ -105,6 +104,8 @@ def show_plan(report, *, github=None):
         ("Machine", report["machine"]),
         ("Runtime", pricing.compact_time(report["seconds"])),
     ]
+    if "boot_disk_gib" in report:
+        rows.append(("Boot disk", f"{report['boot_disk_gib']} GiB"))
     if report.get("code_project"):
         rows.extend(
             [
@@ -1137,14 +1138,18 @@ def launch(args, cloud, directory):
         )
         return source, image, revision, selection, saved
 
-    # Source and image checks are independent of machine and zone availability.
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        ready = pool.submit(inputs)
-        report = placement(cloud, req)
-        progress.stage(
-            "Checking project and image" if args.project else "Checking the VM image"
+    # Select the workspace and size its disk before checking regional quotas.
+    progress.stage("Checking project and image" if args.project else "Checking the VM image")
+    source, image, revision, selection, saved = inputs()
+    if source:
+        name = (
+            saved["uri"].split("/")[2]
+            if saved and "uri" in saved
+            else buckets.select(cloud, source.bucket)
         )
-        source, image, revision, selection, saved = ready.result()
+        source = replace(source, bucket=name)
+    req = worker.size_workspace_disk(cloud, req, source, minimal=bool(upload))
+    report = placement(cloud, req)
     inherited = None
     if (
         source
@@ -1154,15 +1159,8 @@ def launch(args, cloud, directory):
         and report["ranked"]
     ):
         inherited = deploy_keys.nested_identity(cloud, source)
-    if source:
-        name = (
-            saved["uri"].split("/")[2]
-            if saved and "uri" in saved
-            else buckets.select(cloud, source.bucket)
-        )
-        source = replace(source, bucket=name)
-        if not args.plan and report["ranked"] and name == buckets.default(cloud):
-            buckets.ensure(cloud, name)
+    if source and not args.plan and report["ranked"] and name == buckets.default(cloud):
+        buckets.ensure(cloud, name)
     label = None
     if args.tunnel and not args.plan and report["ranked"]:
         label = worker.prepare_tunnel(cloud, args.tunnel)
@@ -1202,7 +1200,7 @@ def launch(args, cloud, directory):
         if selection and selection["match"] == "build"
         else image or IMAGES[args.kind]
     )
-    details = {}
+    details = {"boot_disk_gib": req.disk}
     if upload:
         details["scp"] = str(upload)
         details["hydrate"] = False

@@ -2,12 +2,14 @@
 
 import json
 import re
+import shutil
 import shlex
 import subprocess
 import sys
 import tomllib
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
+from urllib.parse import urlencode
 
 
 def _manifest(repo, revision, name):
@@ -217,6 +219,90 @@ def artifact_command(repo, revision, bucket):
     ]
 
 
+GIB = 1024**3
+RESTORE_WORKERS = 4
+DISK_RESERVE = 5 * GIB
+
+
+def payload_sizes(cloud, bucket, directory):
+    """List immutable content-addressed object sizes without downloading payloads."""
+    if not valid_bucket_name(bucket):
+        raise ValueError("Missing VIPER recovery bucket")
+    params = {"prefix": directory, "fields": "nextPageToken,items(name,size)"}
+    sizes, tokens = {}, set()
+    while True:
+        page = cloud.call(
+            f"https://storage.googleapis.com/storage/v1/b/{bucket}/o?{urlencode(params)}"
+        )
+        for item in page.get("items", []):
+            name = item["name"]
+            if not name.startswith(directory):
+                raise ValueError("VIPER inventory escaped its workspace")
+            digest = name.removeprefix(directory)
+            if not re.fullmatch(r"[0-9a-f]{64}", digest):
+                continue
+            size = int(item["size"])
+            if size < 0 or (digest in sizes and sizes[digest] != size):
+                raise ValueError("Inconsistent VIPER object inventory")
+            sizes[digest] = size
+        token = page.get("nextPageToken")
+        if not token:
+            return sizes
+        if token in tokens:
+            raise ValueError("Repeated VIPER inventory page")
+        tokens.add(token)
+        params["pageToken"] = token
+
+
+def workspace_disk_gib(cloud, bucket, prefix, destination, base, *, hydrate, inputs):
+    """Keep the normal system disk allowance plus data and concurrent staging space."""
+    workspace = f"{prefix}/{destination.removeprefix('viper://')}"
+    blobs = payload_sizes(cloud, bucket, workspace + "/blobs/")
+    total = sum(blobs.values()) if hydrate else 0
+    # Distinct snapshots may independently authenticate identical large bytes.
+    # Each restore worker can temporarily stage one full file beside the cache.
+    staging = RESTORE_WORKERS * max(blobs.values(), default=0) if hydrate else 0
+    if inputs:
+        input_sizes = payload_sizes(cloud, bucket, workspace + "/inputs/")
+        for digest in inputs.values():
+            if digest in input_sizes:
+                total += input_sizes[digest]
+            elif digest in blobs:
+                total += blobs[digest]
+            else:
+                raise ValueError(f"Missing pinned VIPER input {digest}")
+    return ((base + (total + staging + DISK_RESERVE + GIB - 1) // GIB + 9) // 10) * 10
+
+
+def require_disk_space(path, needed):
+    """Check the actual destination filesystem, reserving space for metadata and OS."""
+    while not path.exists():
+        path = path.parent
+    free = shutil.disk_usage(path).free
+    if free < needed + DISK_RESERVE:
+        raise RuntimeError(
+            f"Insufficient disk space at {path}: {free / GIB:.2f} GiB free, "
+            f"{(needed + DISK_RESERVE) / GIB:.2f} GiB required including reserve. "
+            "Increase the boot disk capacity before restoring VIPER."
+        )
+
+
+def snapshot_disk_budget(copies, objects):
+    """Budget unique missing cache bytes plus one staging file per restore worker."""
+    sizes = {}
+    for copy in copies:
+        for member in copy.source_files:
+            if member.sha256 in sizes and sizes[member.sha256] != member.bytes:
+                raise ValueError("Conflicting VIPER file sizes for the same digest")
+            sizes[member.sha256] = member.bytes
+    missing = 0
+    for digest, size in sizes.items():
+        path = objects / digest[:2] / digest
+        if not path.is_file() or path.is_symlink() or path.stat().st_size != size:
+            missing += size
+    return missing + RESTORE_WORKERS * max(sizes.values(), default=0)
+
+
 def fetch_artifacts(repo, command):
     """Run VIPER after Git replay and keep local JSON output clean."""
     if not command:
@@ -266,9 +352,8 @@ def import_copies(bucket, prefix, owner, workspace):
         if re.fullmatch(r"snapshots/[0-9a-f]{64}/copies/[0-9a-f]{64}\.json", key)
     ]
 
-    def restore_one(key):
-        # VIPER owns snapshot locks, digest checks and registry transactions.
-
+    def read_copy(key):
+        # Bind all metadata before downloading any file.
         raw = cloud.provider.read_discovery(destination, key)
         if raw is None:
             raise RuntimeError("VIPER snapshot record disappeared during recovery")
@@ -281,12 +366,25 @@ def import_copies(bucket, prefix, owner, workspace):
             copy, pointer.read_text().strip()
         ):
             raise ValueError(f"VIPER snapshot differs from restored pointer {digest}")
-        if hydrate:
-            import_publication_copies(
-                [copy], root=root, targets=(target,), hydrate=True
-            )
-        else:
-            import_publication_copies([copy], root=root, targets=(target,))
+        return digest, copy
+
+    with ThreadPoolExecutor(max_workers=RESTORE_WORKERS) as pool:
+        copies = list(pool.map(read_copy, keys))
+    if hydrate and (not copies or required - {digest for digest, _ in copies}):
+        raise RuntimeError("Incomplete VIPER workspace: required snapshots missing")
+    objects = root / ".viper/store/objects"
+    budget = snapshot_disk_budget((copy for _, copy in copies), objects)
+    if copies:
+        require_disk_space(objects, budget)
+        print(f"VIPER · disk preflight: {budget / GIB:.2f} GiB transfer budget", flush=True)
+
+    def restore_one(item):
+        # VIPER owns snapshot locks, digest checks and registry transactions.
+        digest, copy = item
+        import_publication_copies(
+            [copy], root=root, targets=(target,), hydrate=hydrate,
+            check_space=lambda needed: require_disk_space(objects, needed),
+        )
         return digest, sum(member.bytes for member in copy.source_files)
 
     count = verified = 0
@@ -304,11 +402,11 @@ def import_copies(bucket, prefix, owner, workspace):
         )
 
     print(f"DGCLOUD_STAGE Restoring VIPER · 0/{len(keys)} snapshots", flush=True)
-    if keys:
+    if copies:
         # Initialize a new registry once before opening parallel writers.
-        completed(restore_one(keys[0]))
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            pending = [pool.submit(restore_one, key) for key in keys[1:]]
+        completed(restore_one(copies[0]))
+        with ThreadPoolExecutor(max_workers=RESTORE_WORKERS) as pool:
+            pending = [pool.submit(restore_one, item) for item in copies[1:]]
             try:
                 for task in as_completed(pending):
                     completed(task.result())

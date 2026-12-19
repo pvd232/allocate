@@ -57,7 +57,7 @@ def inputs(bucket, prefix, owner, workspace):
     remote = storage.Client().bucket(bucket)
     base = f"{prefix}/{owner}/{workspace}"
 
-    def download(item):
+    def plan(item):
         name, digest = item
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name) or not re.fullmatch(
             r"[0-9a-f]{64}", digest
@@ -70,21 +70,33 @@ def inputs(bucket, prefix, owner, workspace):
             with path.open("rb") as stream:
                 if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
                     raise ValueError(f"Existing input differs from pin at {path}")
+            return path, digest, None
+        blob = remote.blob(f"{base}/inputs/{digest}")
+        try:
+            blob.reload()
+        except NotFound:
+            blob = remote.blob(f"{base}/blobs/{digest}")
+            blob.reload()
+        return path, digest, blob
+
+    def download(item):
+        path, digest, blob = item
+        if blob is None:
             return
-        print(f"Fetching {name}")
+        print(f"Fetching {path.name}")
         with tempfile.NamedTemporaryFile(dir=directory) as stream:
-            try:
-                remote.blob(f"{base}/inputs/{digest}").download_to_file(stream)
-            except NotFound:
-                stream.seek(0)
-                stream.truncate()
-                remote.blob(f"{base}/blobs/{digest}").download_to_file(stream)
+            blob.download_to_file(stream, if_generation_match=blob.generation)
             stream.seek(0)
             if hashlib.file_digest(stream.file, "sha256").hexdigest() != digest:
-                raise ValueError(f"SHA-256 mismatch for {name}")
+                raise ValueError(f"SHA-256 mismatch for {path.name}")
             os.link(stream.name, path)
 
-    items = config["inputs"].items()
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from environment import require_disk_space
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        items = list(pool.map(plan, config["inputs"].items()))
+    require_disk_space(directory, sum(blob.size for _, _, blob in items if blob is not None))
     print(f"DGCLOUD_STAGE Fetching project inputs · 0/{len(items)}", flush=True)
     with ThreadPoolExecutor(max_workers=4) as pool:
         for n, _ in enumerate(pool.map(download, items), 1):

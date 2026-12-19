@@ -193,7 +193,7 @@ def run_setup(
                     key in line for key in ("ssh-ed25519 ", "ssh-rsa ", "ecdsa-sha2-")
                 ):
                     continue
-                if verbose or not success:
+                if verbose or (not success and not line.startswith("DGCLOUD_STAGE ")):
                     sys.stderr.write(line)
                 if success and line.startswith(_SUMMARY):
                     summary.append(line.rstrip())

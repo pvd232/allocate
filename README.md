@@ -390,7 +390,10 @@ Python dependencies. It then installs the Lean release from each repository's
 
 With `hydrate = true`, fresh launches and restores populate the VIPER cache.
 Each digest in `.viper/pointers/required.sha256` must have a matching version
-pin and a verified cloud copy. Allow about 24 GB for BAMI payloads.
+pin and a verified cloud copy. dgcloud sizes the boot disk from the workspace
+object inventory, pinned inputs, and concurrent download staging allowance
+before checking placement quotas. The worker checks actual free disk space
+before restoring snapshots or inputs; the launch plan reports the chosen size.
 The `[tool.dgcloud.inputs]` table maps filenames to SHA-256 digests under
 the workspace's `inputs/` or `blobs/` prefix. A conflicting local file stops
 setup. New shells export `BAMI_PORTABLE_INPUTS` and `ORIGINAL`.

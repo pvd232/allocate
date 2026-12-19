@@ -541,7 +541,7 @@ def save_project(project, *, dry_run=False, automatic=False, emergency=False):
             return "skipped · clean checkout"
         raise ValueError(
             "The launch commit has no VIPER GCS destination. Copy your work before "
-            "running dgcloud release with --no-save."
+            "running dgcloud release with --discard."
         )
     # A checkpoint preserves the active branch even when stashes block release.
     sync = git_sync.Sync()

@@ -174,11 +174,11 @@ def _image(repo, cloud):
 
 def _project_advice(text, project):
     """Keep follow-up commands on the selected project even when init fails."""
-    if "--gcp-project" in text:
+    if "--gcp" in text:
         return text
     return re.sub(
         r"\bdgcloud (?:init --(?:admin|viper|plan)|doctor (?:gcp|network|viper|image))\b",
-        rf"\g<0> --gcp-project {project}",
+        rf"\g<0> --gcp {project}",
         text,
     )
 
@@ -355,7 +355,7 @@ def run(args, settings, repo):
                     "Project",
                     "Choose a Google Cloud project.",
                     "error",
-                    "dgcloud init --gcp-project PROJECT_ID",
+                    "dgcloud init --gcp PROJECT_ID",
                 )
             )
         if not settings.account or not settings.project:
@@ -507,5 +507,5 @@ def run(args, settings, repo):
     if section is None and (apply or not initialize):
         next_step = "dgcloud cpu --plan"
         if not initialize and settings.project_override:
-            next_step += f" --gcp-project {settings.project}"
+            next_step += f" --gcp {settings.project}"
     return _emit(rows, args.json, next_step=next_step)

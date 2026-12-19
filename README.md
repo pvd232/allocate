@@ -51,7 +51,7 @@ Launch with `--scp` to copy only the named data into the project after setup and
 
 When launched with the same checkout, one CPU and one GPU belonging to the same user and cloud project automatically exchange public keys over verified SSH. Each VM allows its peer to run restricted rsync in that checkout from the peer’s private IP. Run `dgcloud scp ./data gpu:` on the CPU even when your computer is offline. To repair pairing, run `dgcloud ssh gpu` on your launch computer. When several CPUs or GPUs are running, specify both full VM names: `dgcloud ssh gpu GPU_VM_NAME --peer CPU_VM_NAME`.
 
-For interactive shells, run `dgcloud ssh gpu --pair-shell` once on your launch computer with both workers running. This grants mutual shell access as the VM user, including files outside the checkout. Each worker inherits this choice for the same launch account, cloud project and repository, even when launched alone. A CPU can then pair with a GPU it launches, provided the worker has Compute, service account attachment and IAP permissions. From the CPU run `dgcloud ssh gpu`, or run `dgcloud ssh cpu` from the GPU. The shell uses a separate key with forwarding disabled.
+For interactive shells, run `dgcloud ssh gpu --pair` once on your launch computer with both workers running. This grants mutual shell access as the VM user, including files outside the checkout. Each worker inherits this choice for the same launch account, cloud project and repository, even when launched alone. A CPU can then pair with a GPU it launches, provided the worker has Compute, service account attachment and IAP permissions. From the CPU run `dgcloud ssh gpu`, or run `dgcloud ssh cpu` from the GPU. The shell uses a separate key with forwarding disabled.
 
 For a worker-to-worker copy initiated on your computer, the launch computer verifies both VMs over IAP and opens a temporary SSH agent restricted to the two hosts for 120 seconds of authentication. The source sends files over private SSH to the destination. Both must permit private SSH connectivity. Payloads stay off the launch computer. No credential is installed by the transfer.
  Standalone `scp` uses a running worker only. Paths after the colon start in its launch checkout. Use a full VM name for multiple matches. Specify `--account NAME` to select a saved profile once. Preview with `--plan`.
@@ -71,7 +71,7 @@ tunnel = "bami-cpu-work"
 tunnel = "bami-gpu-work"
 ```
 
-Configure only existing secrets. The worker receives the selected project’s names, so nested launches use the same map. Use `--no-tunnel` to skip it once or `--tunnel SECRET_NAME` to override it. A project checkout cannot supply credentials or tunnel defaults.
+Configure only existing secrets. The worker receives the selected project’s names, so nested launches use the same map. Use `--ssh` to skip it once or `--tunnel SECRET_NAME` to override it. A project checkout cannot supply credentials or tunnel defaults.
 
 ### Git access over SSH
 
@@ -182,7 +182,7 @@ Run `dgcloud init` once per unprepared project. Switching changes which workers 
 
 The CLI keeps sign-ins under `~/.config/dgcloud/accounts` and leaves the shared Google Cloud configuration and application credentials alone. A saved account takes precedence over shared user identity settings. Conflicting checkout identities and project flags stop the command. Use `dgcloud tunnel SECRET_NAME` to save a tunnel default for the selected account and project. Workers retain their attached service identity.
 
-For automation, `dgcloud init --non-interactive --json` checks available settings. Include `--admin` to provision infrastructure without prompts. Use `dgcloud doctor gcp --json` for detailed provider diagnostics.
+For automation, `dgcloud init --batch --json` checks available settings. Include `--admin` to provision infrastructure without prompts. Use `dgcloud doctor gcp --json` for detailed provider diagnostics.
 
 Administrator setup assigns two project roles to the configured worker service account. Every VM sharing that account receives these reads.
 
@@ -335,7 +335,7 @@ dgcloud restore
 
 With a current VIPER pin, every checkpoint invokes the operation behind `viper save`, including when no publication journal exists. Manual saves finish new publications before capturing the source archive and check for remaining unsaved objects before release. Periodic and emergency saves capture source immediately so a slow upload never blocks the rescue archive. Cloud discovery recovers newly completed publications even if their version pointers appear after capture; the next checkpoint includes those pointers. Older VIPER pins retain journal-only recovery until upgraded.
 
-Normal provisioning restores verified ontology records automatically. With `hydrate = true`, it merges ontology records from the same immutable copies already hydrated into the VIPER cache. Otherwise a fresh launch restores only the ontology packs. Configured inputs share verified cached bytes when available, and identical input pins share one download; mutable input files remain separate from the immutable cache. `--scp` keeps its explicit opt-out.
+Normal provisioning resolves published artifacts and ontology records on demand. With `hydrate = true`, it explicitly restores the complete historical cache before readiness. With lazy provisioning, verified catalog indexing runs in the background; inspect `.viper/catalog-sync.log` for progress. Configured inputs share verified cached bytes when available, and identical input pins share one download; mutable input files remain separate from the immutable cache. `--scp` keeps its explicit opt-out.
 
 The worker checks the active branch when the service starts, every five minutes and one minute before expiry. It skips unchanged snapshots while the verified archive remains available. Periodic saves are silent by default.
 
@@ -352,7 +352,7 @@ Recovery keeps unpublished commits on the launch branch, staged and unstaged edi
 
 CPU, GPU and local restores automatically fetch published VIPER snapshots into the project cache. dgcloud uses the launch commit's VIPER workspace and the selected recovery bucket. Local restores use the project's `.venv/bin/python`. Missing pointers produce a warning. A failed download or verification stops the restore after Git recovery. Previews and history listings skip downloads of VIPER artifacts.
 
-If a release stops, the worker can still incur charges. Resolve the reported problem and retry. Use `--no-save` only after preserving your work elsewhere. Read the [recovery checklist](docs/recovery.md) for limits, storage permissions and troubleshooting.
+If a release stops, the worker can still incur charges. Resolve the reported problem and retry. Use `--discard` only after preserving your work elsewhere. Read the [recovery checklist](docs/recovery.md) for limits, storage permissions and troubleshooting.
 
 ## Verification
 
@@ -412,7 +412,7 @@ Python dependencies. It then installs the Lean release from each repository's
 `lean/lean-toolchain` and builds the Lake targets in `[tool.dgcloud]`
 (`lean-targets` and `viper-lean-targets`). The two release pins must agree.
 
-With `hydrate = true`, fresh launches and restores populate the VIPER cache.
+With `hydrate = false` (the default), the worker starts with its configured inputs and resolves published artifacts on demand. Catalog indexing runs outside readiness; it can fetch evidence for verification. Set `hydrate = true` only to prefetch the full historical cache before connecting.
 Each digest in `.viper/pointers/required.sha256` must have a matching version
 pin and a verified cloud copy. dgcloud sizes the boot disk from the workspace
 object inventory, pinned inputs, and concurrent download staging allowance

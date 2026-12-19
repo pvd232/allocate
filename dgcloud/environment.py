@@ -264,10 +264,11 @@ def workspace_disk_gib(cloud, bucket, prefix, destination, base, *, hydrate, inp
     """Keep the normal system disk allowance plus data and concurrent staging space."""
     workspace = f"{prefix}/{destination.removeprefix('viper://')}"
     blobs = payload_sizes(cloud, bucket, workspace + "/blobs/")
-    total = sum(blobs.values()) if hydrate else 0
+    # The lazy worker can still cache artifacts during later verification.
+    total = sum(blobs.values())
     # Distinct snapshots may independently authenticate identical large bytes.
     # Each restore worker can temporarily stage one full file beside the cache.
-    staging = RESTORE_WORKERS * max(blobs.values(), default=0) if hydrate else 0
+    staging = (RESTORE_WORKERS if hydrate else 1) * max(blobs.values(), default=0)
     if inputs:
         input_sizes = payload_sizes(cloud, bucket, workspace + "/inputs/")
         for digest in inputs.values():
@@ -318,14 +319,33 @@ def fetch_artifacts(repo, command):
         raise RuntimeError("Git restored, but VIPER artifact recovery failed")
     print("DGCLOUD_STAGE Synchronizing VIPER artifact catalog", flush=True)
     catalog = subprocess.run(
-        [command[0], "-IBu", "-m", "viper.cli", "catalog-sync"],
+        [command[0], "-IBu", "-m", "viper.cli", "catalog", "sync"],
         cwd=repo,
         stdout=sys.stderr,
         check=False,
     )
     if catalog.returncode:
         # Recovery is durable even when a historical record prevents indexing.
-        print("Warning: VIPER catalog sync incomplete; retry viper catalog-sync", file=sys.stderr, flush=True)
+        print("Warning: VIPER catalog sync incomplete; retry viper catalog sync", file=sys.stderr, flush=True)
+
+
+def schedule_catalog(repo, python):
+    """Start verified indexing outside the worker readiness path."""
+    directory = repo / ".viper"
+    directory.mkdir(parents=True, exist_ok=True)
+    log = directory / "catalog-sync.log"
+    with log.open("ab") as output:
+        subprocess.Popen(
+            [python, "-IBu", "-m", "viper.cli", "catalog", "sync"],
+            cwd=repo,
+            stdin=subprocess.DEVNULL,
+            stdout=output,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    print("VIPER · artifacts recover on demand; catalog indexing in background", flush=True)
+    print("  Log: .viper/catalog-sync.log", flush=True)
+
 
 
 def restore_snapshots(copies, restore_one, completed):

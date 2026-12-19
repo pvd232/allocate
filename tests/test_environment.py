@@ -182,5 +182,5 @@ def test_recovery_syncs_catalog_once_after_success(tmp_path):
         environment.fetch_artifacts(tmp_path, command)
     assert run.call_args_list == [
         call(command, cwd=tmp_path, stdout=sys.stderr, check=False),
-        call(["python", "-IBu", "-m", "viper.cli", "catalog-sync"], cwd=tmp_path, stdout=sys.stderr, check=False),
+        call(["python", "-IBu", "-m", "viper.cli", "catalog", "sync"], cwd=tmp_path, stdout=sys.stderr, check=False),
     ]

@@ -192,19 +192,19 @@ def provision(revision, bucket):
             raise ValueError("Provisioning requires a VIPER cloud workspace")
     elif (root / ".venv/bin/python").is_file():
         command = environment.artifact_command(root, revision, bucket)
-    if hydrate or restore:
+    if hydrate:
         environment.fetch_artifacts(root, command)
     elif command:
-        # Restore only ontology metadata, without enumerating or hydrating all
-        # file snapshots when the project has not selected that policy.
-        environment.fetch_artifacts(
-            root, [*command[:-5], "--restore-ontology", *command[-4:]]
-        )
+        # VIPER discovers and verifies immutable snapshots and ontology packs
+        # on demand. Do not replay the historical store on the readiness path.
+        print("VIPER · recovering published artifacts on demand", flush=True)
     if config.get("inputs"):
         subprocess.run(
             [command[0], "-IBu", __file__, "--inputs", *command[-4:]], check=True
         )
     shell_settings(root, config)
+    if command and not hydrate:
+        environment.schedule_catalog(root, command[0])
 
 
 if __name__ == "__main__":

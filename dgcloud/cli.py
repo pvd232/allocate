@@ -247,7 +247,7 @@ def _parse_command(argv):
         access.epilog = "--account NAME selects a saved profile for this command only."
         access.add_argument("--plan", action="store_true")
         access.add_argument("--json", action="store_true")
-        access.add_argument("--gcp-project")
+        access.add_argument("--gcp", dest="gcp_project")
         access.set_defaults(kind="access", bare=True)
         return access, access.parse_args(argv)
     cli = DgcloudParser(
@@ -321,7 +321,7 @@ def _parse_command(argv):
         ("doctor", "Check configuration and access without making changes"),
     ):
         p = command(name, help=description)
-        p.add_argument("--gcp-project", help="Use this Google Cloud project")
+        p.add_argument("--gcp", dest="gcp_project", help="Use this Google Cloud project")
         p.add_argument(
             "--json", action="store_true", help="Print checks and actions as JSON"
         )
@@ -369,7 +369,7 @@ def _parse_command(argv):
                 help="Initialize private VIPER storage for this checkout",
             )
             p.add_argument(
-                "--non-interactive",
+                "--batch", dest="non_interactive",
                 action="store_true",
                 help="Use available settings and skip prompts",
             )
@@ -435,7 +435,7 @@ def _parse_command(argv):
         p.add_argument("--branch", help="Committed branch of the selected project")
         tunnel_options = p.add_mutually_exclusive_group()
         tunnel_options.add_argument(
-            "--no-tunnel",
+            "--ssh", dest="no_tunnel",
             action="store_true",
             help="Skip the configured tunnel for this launch",
         )
@@ -444,7 +444,7 @@ def _parse_command(argv):
             metavar="SECRET_NAME",
             nargs="?",
             const=True,
-            help="Use a Google Secret Manager secret name. The OpenAI tunnel ID and API key go inside the secret. Omit the flag to use the configured CPU or GPU tunnel. Attach to a running VM, or supply a project or --bare to launch. --plan checks secret version metadata.",
+            help="Use the configured tunnel, or specify a Secret Manager secret; launches when a project is supplied",
         )
         source = p.add_mutually_exclusive_group()
         source.add_argument(
@@ -465,7 +465,7 @@ def _parse_command(argv):
             help="Print the plan or worker receipt as JSON",
         )
         p.add_argument(
-            "--gcp-project",
+            "--gcp", dest="gcp_project",
             help="Override the active Google Cloud project",
         )
         p.add_argument(
@@ -527,7 +527,7 @@ def _parse_command(argv):
                 help="GPU model (l4)",
             )
             p.add_argument(
-                "--flex-wait",
+                "--wait", dest="flex_wait",
                 type=flex_wait,
                 help="After confirmed stockouts, queue once for up to 90s–2h (default 0s)",
             )
@@ -668,7 +668,7 @@ def _parse_command(argv):
         action="store_true",
         help="Check the save without changing this checkout",
     )
-    p.add_argument("--gcp-project", help="Use this Google Cloud project")
+    p.add_argument("--gcp", dest="gcp_project", help="Use this Google Cloud project")
     p.add_argument("--json", action="store_true", help="Print JSON")
     p = command(
         "scp",
@@ -679,7 +679,7 @@ def _parse_command(argv):
     p.add_argument(
         "--plan", action="store_true", help="Show the resolved worker without copying"
     )
-    p.add_argument("--gcp-project")
+    p.add_argument("--gcp", dest="gcp_project")
     p = command(
         "ssh",
         help="Set up or repair an SSH alias",
@@ -693,11 +693,12 @@ def _parse_command(argv):
     )
     p.add_argument("name", nargs="?", help=nomenclature.VM_NAME_HELP)
     p.add_argument(
-        "--pair-shell",
+        "--pair", dest="pair_shell",
         action="store_true",
         help="Allow mutual shell access for current and future matching workers in this account, project and checkout",
     )
     p.add_argument("--peer", help="Pair with a specific running opposite-role VM")
+    p.add_argument("--gcp", dest="gcp_project", help="Use this Google Cloud project")
     for action, help_text in (
         ("stop", "Stop a VM and keep its disks and remaining runtime"),
         ("start", "Restart a stopped VM and restore its connections"),
@@ -710,7 +711,7 @@ def _parse_command(argv):
         )
         if action == "release":
             p.add_argument(
-                "--no-save",
+                "--discard", dest="no_save",
                 action="store_true",
                 help="Delete even if the project has not been saved",
             )
@@ -844,7 +845,7 @@ def dispatch(cli, args):
         if args.kind == "cpu" and args.model == "FLEX_START":
             cli.error("Use --standard or --spot for a CPU.")
         if getattr(args, "flex_wait", None) is not None and args.model != "FLEX_START":
-            cli.error("--flex-wait requires --flex")
+            cli.error("--wait requires --flex")
         if args.model == "SPOT" and args.duration is not None and args.duration < 3600:
             cli.error("Spot leases require a duration of at least 1h")
     if args.kind == "save":

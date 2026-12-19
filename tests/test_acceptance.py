@@ -232,8 +232,8 @@ class Acceptance(unittest.TestCase):
             ),
         ):
             findings = invoke("doctor", "gcp", expected=1)
-            self.assertTrue(any("--gcp-project" in row["fix"] for row in findings))
-            init = ("init", "--non-interactive", "--gcp-project", "example-lab")
+            self.assertTrue(any("--gcp" in row["fix"] for row in findings))
+            init = ("init", "--batch", "--gcp", "example-lab")
             invoke(*init, "--plan")
             self.assertFalse(target.exists())
             invoke(*init)

@@ -109,7 +109,7 @@ class Settings:
             if secret is True and self.machine_tunnels:
                 raise ValueError(
                     f"No {kind.upper()} tunnel is configured for {self.label or self.account} "
-                    f"in {self.project}. Launch without a tunnel using --no-tunnel, "
+                    f"in {self.project}. Launch without a tunnel using --ssh, "
                     f"or pass --tunnel SECRET_NAME for an existing {kind.upper()} tunnel. "
                     "CPU and GPU workers require separate tunnel credentials."
                 )

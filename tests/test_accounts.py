@@ -465,7 +465,7 @@ class Accounts(unittest.TestCase):
             for cmd in (
                 "init --plan",
                 "init --json",
-                "init --non-interactive",
+                "init --batch",
                 "doctor",
                 "account list",
             ):

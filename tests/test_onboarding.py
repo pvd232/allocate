@@ -190,8 +190,8 @@ class Onboarding(unittest.TestCase):
                 self.cli_result(
                     "init",
                     "--admin",
-                    "--non-interactive",
-                    "--gcp-project",
+                    "--batch",
+                    "--gcp",
                     "other-project",
                 )["ok"]
             )

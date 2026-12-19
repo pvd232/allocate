@@ -178,7 +178,7 @@ def login(cloud, short, name):
     ):
         raise ValueError("Worker identity changed")
     route = transport(here, peer, shell=True)
-    hint = f"On your launch computer run dgcloud ssh {short} --pair-shell for {cloud.project}."
+    hint = f"On your launch computer run dgcloud ssh {short} --pair for {cloud.project}."
     if not route:
         raise RuntimeError(hint)
     ssh, ip = route

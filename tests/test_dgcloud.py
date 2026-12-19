@@ -106,9 +106,9 @@ class DgcloudTests(unittest.TestCase):
             "cpu --region us-east1-a",
             "cpu --duration 8d",
             "gpu --duration 45m",
-            "gpu --duration 8h --spot --flex-wait 10m",
-            "gpu --duration 8h --flex --flex-wait 89s",
-            "gpu --duration 8h --flex --flex-wait 121m",
+            "gpu --duration 8h --spot --wait 10m",
+            "gpu --duration 8h --flex --wait 89s",
+            "gpu --duration 8h --flex --wait 121m",
             "gpu --duration 8h --spot --standard",
         ):
             with (

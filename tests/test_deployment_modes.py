@@ -34,7 +34,7 @@ class DeploymentModes(unittest.TestCase):
             fetch.assert_not_called()
             run.assert_not_called()
 
-    def test_ontology_only_uses_single_recovery_command(self):
+    def test_lazy_provision_schedules_catalog_without_restoring_snapshots(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             python = root / ".venv/bin/python"
@@ -57,13 +57,13 @@ class DeploymentModes(unittest.TestCase):
                 patch.object(environment, "_manifest", return_value={}),
                 patch.object(environment, "artifact_command", return_value=command),
                 patch.object(environment, "fetch_artifacts") as fetch,
+                patch.object(environment, "schedule_catalog") as schedule,
                 patch.object(provision, "install_lean"),
                 patch.object(provision, "shell_settings"),
             ):
                 provision.provision("test", "demo-bucket")
-                fetch.assert_called_once_with(
-                    root, [*command[:-5], "--restore-ontology", *command[-4:]]
-                )
+                fetch.assert_not_called()
+                schedule.assert_called_once_with(root, python)
 
     def test_inputs_share_cloud_download_or_verified_cache(self):
         data = b"immutable data"

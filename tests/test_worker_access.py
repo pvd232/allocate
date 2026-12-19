@@ -96,7 +96,7 @@ class AccessTests(unittest.TestCase):
     def test_preview_status_and_unattended_defaults_never_write(self):
         self.assertIn("Would grant", self.invoke("init --owner --plan"))
         self.assertIn("Worker ·", self.invoke("doctor"))
-        self.invoke("init --admin --non-interactive")
+        self.invoke("init --admin --batch")
         self.policy.append(self.owner)
         self.assertIn("Would remove", self.invoke("init --worker --plan"))
         report = json.loads(self.invoke("doctor gcp --json"))

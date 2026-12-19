@@ -56,7 +56,7 @@ class Tunnel(unittest.TestCase):
         self.assertIsNone(settings.machine_tunnel("gpu", None))
         self.assertIn("/cpu-secret/", settings.machine_tunnel("cpu", True))
         self.assertIn("/gpu-secret/", settings.machine_tunnel("gpu", "gpu-secret"))
-        with self.assertRaisesRegex(ValueError, "No GPU tunnel.*--no-tunnel"):
+        with self.assertRaisesRegex(ValueError, "No GPU tunnel.*--ssh"):
             settings.machine_tunnel("gpu", True)
 
     def test_version_metadata_only(self):

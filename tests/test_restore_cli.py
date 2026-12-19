@@ -39,7 +39,7 @@ class RestoreCLI(unittest.TestCase):
         ):
             with self.subTest(words=words):
                 self.run_restore.reset_mock()
-                self.invoke("restore", *words, "--gcp-project", "research-lab")
+                self.invoke("restore", *words, "--gcp", "research-lab")
                 self.settings.assert_called_with(
                     gcp_project="research-lab", repository=self.repo, discover=True
                 )

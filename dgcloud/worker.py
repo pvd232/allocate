@@ -238,7 +238,7 @@ def size_workspace_disk(cloud, req, source, *, minimal=False):
         if manifest
         else {}
     )
-    hydrate = config.get("hydrate") is True or source.recovery is not None
+    hydrate = config.get("hydrate") is True
     inputs = config.get("inputs", {})
     if not hydrate and not inputs:
         return req

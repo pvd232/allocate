@@ -15,8 +15,8 @@ OPTION_METAVARS = {
     "--scp": "PATH",
     "--branch": "BRANCH",
     "--duration": "DURATION",
-    "--flex-wait": "WAIT_DURATION",
-    "--gcp-project": PROJECT_ID,
+    "--wait": "WAIT_DURATION",
+    "--gcp": PROJECT_ID,
     "--gpu": "GPU_MODEL",
     "--image": "IMAGE",
     "--instance-id": GCP_INSTANCE_ID,  # internal remote-save transport

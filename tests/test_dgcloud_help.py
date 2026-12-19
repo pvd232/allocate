@@ -182,7 +182,7 @@ class DgcloudHelpTests(unittest.TestCase):
                     all(len(line) <= int(width) for line in cost.splitlines())
                 )
         self.assertNotIn("--flex", self.invoke("cpu", "help"))
-        self.assertIn("--flex-wait", self.invoke("gpu", "help"))
+        self.assertIn("--wait", self.invoke("gpu", "help"))
 
     def test_narrow_terminal_keeps_examples_copyable(self):
         """A user can paste each displayed command into a 60-column shell."""

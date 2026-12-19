@@ -248,8 +248,8 @@ class ExampleInvocations(unittest.TestCase):
         else:
             self.assertEqual(self.effects["config.resolve"].call_count, 1)
         self.effects["config.resolve"].assert_any_call(
-            gcp_project=words[words.index("--gcp-project") + 1]
-            if "--gcp-project" in words
+            gcp_project=words[words.index("--gcp") + 1]
+            if "--gcp" in words
             else None,
             repository=None if "--bare" in words else REPO,
             discover=words[:2] != ["doctor", "git"],
@@ -274,7 +274,7 @@ class ExampleInvocations(unittest.TestCase):
             self.assertEqual(args.kind, command)
             for name in ("admin", "plan", "viper", "non_interactive", "json", "push"):
                 self.assertEqual(
-                    getattr(args, name, False), "--" + name.replace("_", "-") in words
+                    getattr(args, name, False), ("--batch" if name == "non_interactive" else "--" + name) in words
                 )
             if command == "init":
                 mode = next(
@@ -419,7 +419,7 @@ class ExampleInvocations(unittest.TestCase):
             )
         elif command in ("start", "stop", "release"):
             self.effects["lifecycle.manage"].assert_called_once_with(
-                self.cloud, command, words[1], no_save="--no-save" in words
+                self.cloud, command, words[1], no_save="--discard" in words
             )
         elif command == "bucket":
             routed = self.effects["buckets.run"]
@@ -470,15 +470,15 @@ class ExampleInvocations(unittest.TestCase):
                 self.cloud, words[1], words[2], "--plan" in words
             )
         elif command == "ssh":
-            if "--pair-shell" in words or "--peer" in words:
+            if "--pair" in words or "--peer" in words:
                 self.effects["peers.pair"].assert_called_once_with(
-                    self.cloud, VALUES["VM_NAME"], enable_shell="--pair-shell" in words,
+                    self.cloud, VALUES["VM_NAME"], enable_shell="--pair" in words,
                     **({"peer_name": words[words.index("--peer") + 1]} if "--peer" in words else {}),
                 )
                 self.effects["lifecycle.refresh"].assert_not_called()
             else:
                 self.effects["lifecycle.refresh"].assert_called_once_with(
-                    self.cloud, words[1], words[2] if len(words) > 2 else None
+                    self.cloud, words[1], words[2] if len(words) > 2 and not words[2].startswith("--") else None
                 )
         else:
             self.fail(f"Missing dispatch check for {command}")

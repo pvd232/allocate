@@ -286,7 +286,7 @@ class SetupTests(unittest.TestCase):
             )
             self.assertEqual(row["status"], "error")
             self.assertIn(permission, row["detail"])
-            self.assertIn("init --admin --gcp-project fixture-project", row["fix"])
+            self.assertIn("init --admin --gcp fixture-project", row["fix"])
         self.cloud.missing.clear()
         statuses = self.findings()
         self.assertEqual(statuses["worker planning"], "ok")

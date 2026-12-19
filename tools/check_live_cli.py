@@ -37,15 +37,15 @@ def cases(cpu_region, gpu_region, cpu, gpu):
     )
     for role, region in (("cpu", cpu_region), ("gpu", gpu_region)):
         for mode, duration in (("spot", "1h"), ("standard", "30m")):
-            yield f"{role} --bare --{mode} --region {region} --duration {duration} --no-tunnel --plan --json"
-        yield f"{role} . --standard --region {region} --duration 30m --no-tunnel --plan --json"
-        yield f"{role} . --restore --standard --region {region} --duration 30m --no-tunnel --plan --json"
-        yield f"{role} . --scp README.md --standard --region {region} --duration 30m --no-tunnel --plan --json"
-        yield f"{role} --bare --standard --region {region} --duration 30m --nat existing --no-tunnel --plan --json"
+            yield f"{role} --bare --{mode} --region {region} --duration {duration} --ssh --plan --json"
+        yield f"{role} . --standard --region {region} --duration 30m --ssh --plan --json"
+        yield f"{role} . --restore --standard --region {region} --duration 30m --ssh --plan --json"
+        yield f"{role} . --scp README.md --standard --region {region} --duration 30m --ssh --plan --json"
+        yield f"{role} --bare --standard --region {region} --duration 30m --nat existing --ssh --plan --json"
         yield f"spot {role} --region {region} --json"
         yield f"nat inspect {region} --json"
-    yield f"gpu --bare --flex --flex-wait 90s --region {gpu_region} --duration 1h --no-tunnel --plan --json"
-    yield f"cpu --bare --machine e2-standard-8 --standard --region {cpu_region} --duration 30m --no-tunnel --plan --json"
+    yield f"gpu --bare --flex --wait 90s --region {gpu_region} --duration 1h --ssh --plan --json"
+    yield f"cpu --bare --machine e2-standard-8 --standard --region {cpu_region} --duration 30m --ssh --plan --json"
     for target in (cpu, gpu):
         if target:
             yield f"status {target} --json"

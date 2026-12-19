@@ -29,16 +29,16 @@ EXAMPLES = {
         ("init --worker", "Remove the worker’s project Owner grant"),
         ("init --owner --plan", "Preview the change without granting access"),
         ("init --plan", "Preview the proposed changes"),
-        ("init --gcp-project research-lab", "Choose a Google Cloud project"),
+        ("init --gcp research-lab", "Choose a Google Cloud project"),
         ("init --admin --plan", "Preview shared infrastructure"),
         ("init --viper", "Set up VIPER artifact storage"),
         ("init --push", "Check GitHub push access"),
-        ("init --non-interactive --json", "Run unattended and return JSON"),
+        ("init --batch --json", "Run unattended and return JSON"),
     ],
     "doctor": [
         ("doctor", "Run all read-only checks"),
         (
-            "doctor gcp --gcp-project research-lab",
+            "doctor gcp --gcp research-lab",
             "Check a Google Cloud project",
         ),
         ("doctor git --push", "Verify GitHub push access"),
@@ -48,7 +48,7 @@ EXAMPLES = {
         ("doctor --json", "Read all checks as JSON"),
     ],
     "cpu": [
-        ("cpu --scp README.md --no-tunnel --plan", "Preview a minimal CPU upload"),
+        ("cpu --scp README.md --ssh --plan", "Preview a minimal CPU upload"),
         ("cpu", "Launch from this checkout or start bare outside Git"),
         ("cpu --bare", "Skip the checkout even inside a repository"),
         ("cpu --restore", "Resume the latest compatible save on a new CPU"),
@@ -74,7 +74,7 @@ EXAMPLES = {
         ("cpu --bare --image ubuntu --standard", "Start a clean Ubuntu CPU"),
         ("cpu . ubuntu --verbose", "Show installation logs with Ubuntu"),
         (
-            "cpu --gcp-project research-lab --plan",
+            "cpu --gcp research-lab --plan",
             "Preview a different Google Cloud project",
         ),
         ("cpu --region us-west4 --plan", "Preview CPU placement in us-west4"),
@@ -84,7 +84,7 @@ EXAMPLES = {
         ),
     ],
     "gpu": [
-        ("gpu --scp README.md --no-tunnel --plan", "Preview a minimal GPU upload"),
+        ("gpu --scp README.md --ssh --plan", "Preview a minimal GPU upload"),
         ("gpu --plan", "Search worldwide for a four-hour GPU"),
         ("gpu --duration 4h --plan", "Preview GPU placement without launching"),
         ("gpu --spot --duration 4h", "Launch a Spot L4 from this checkout"),
@@ -108,7 +108,7 @@ EXAMPLES = {
         ),
         ("gpu --duration 2h --region asia-east1", "Limit placement to Taiwan"),
         (
-            "gpu --duration 1h --gcp-project model-lab --plan",
+            "gpu --duration 1h --gcp model-lab --plan",
             "Preview a different Google Cloud project",
         ),
         (
@@ -116,7 +116,7 @@ EXAMPLES = {
             "Show installation logs for a short Standard session",
         ),
         (
-            "gpu --flex --flex-wait 10m --duration 4h",
+            "gpu --flex --wait 10m --duration 4h",
             "Allow one ten-minute capacity wait",
         ),
     ],
@@ -151,16 +151,17 @@ EXAMPLES = {
         ("cost gpu --duration 2h --json", "Read two hours of GPU costs as JSON"),
     ],
     "scp": [
-        ("scp data cpu: --gcp-project demo-lab --plan", "Preview a project transfer"),
+        ("scp data cpu: --gcp demo-lab --plan", "Preview a project transfer"),
         ("scp cpu:data gpu:", "Transfer directly between workers"),
         ("scp ./data gpu:", "Upload data into the GPU project"),
         ("scp gpu:results/ ./results", "Download GPU results"),
         ("scp ./data cpu:", "Upload data into the CPU project"),
     ],
     "ssh": [
-        ("ssh gpu --pair-shell", "Grant mutual shell access to matching workers"),
+        ("ssh gpu --pair", "Grant mutual shell access to matching workers"),
         ("ssh gpu --peer allocate-cpu-1700000000-42",
          "Pair with a specific CPU for transfers"),
+        ("ssh gpu --gcp research-lab", "Refresh the GPU shortcut in a chosen project"),
         ("ssh gpu", "Refresh the GPU shortcut"),
         ("ssh cpu", "Repair this computer’s CPU shortcut"),
         (f"ssh gpu {nomenclature.VM_NAME}", "Choose one GPU from dgcloud status"),
@@ -189,7 +190,7 @@ EXAMPLES = {
         ),
         ("restore --list --json", "Read save IDs and revisions as JSON"),
         (
-            "restore --gcp-project research-lab --plan",
+            "restore --gcp research-lab --plan",
             "Check a save in another project",
         ),
         ("cpu --restore", "Resume on a new CPU and keep this checkout unchanged"),
@@ -223,7 +224,7 @@ EXAMPLES = {
         ("release gpu", "Save, then delete the GPU and boot disk"),
         (f"release {nomenclature.VM_NAME}", "Release one worker by full name"),
         (
-            f"release {nomenclature.VM_NAME} --no-save",
+            f"release {nomenclature.VM_NAME} --discard",
             "Delete the VM and discard pending workspace changes",
         ),
     ],

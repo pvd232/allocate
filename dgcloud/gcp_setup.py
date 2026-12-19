@@ -320,7 +320,7 @@ def initialize(cloud, *, apply=False):
 
     nested = cloud.account == cloud.service_account
     remedy = (
-        f"Ask an administrator to run dgcloud init --admin --gcp-project {project}."
+        f"Ask an administrator to run dgcloud init --admin --gcp {project}."
     )
     if not check(
         "project",
@@ -419,7 +419,7 @@ def initialize(cloud, *, apply=False):
             continue
         ok = check(
             api,
-            f"Ask an administrator to run dgcloud init --admin --gcp-project {project} and allow service reads.",
+            f"Ask an administrator to run dgcloud init --admin --gcp {project} and allow service reads.",
             service,
             api,
             write,

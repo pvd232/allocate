@@ -238,7 +238,7 @@ def worker_copy(cloud, here, peer, local, path, upload):
     route = peers.transport(here, peer)
     if not route:
         raise RuntimeError(
-            f"Workers are unpaired. On your computer run dgcloud ssh {ssh_config.role(peer['name'])} --gcp-project {cloud.project} to pair them."
+            f"Workers are unpaired. On your computer run dgcloud ssh {ssh_config.role(peer['name'])} --gcp {cloud.project} to pair them."
         )
     ssh, host = route
     remote = host + ":" + path

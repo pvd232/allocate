@@ -376,11 +376,11 @@ class GitWorker(WorkerCase):
         (self.root / "launch-revision").write_text(revision)
         self.assertEqual(preempt.save_here(), "skipped · clean checkout")
         (self.repo / "local").touch()
-        with self.assertRaisesRegex(ValueError, "--no-save"):
+        with self.assertRaisesRegex(ValueError, "--discard"):
             preempt.save_here()
         (self.repo / "local").unlink()
         (self.repo / ".viper").mkdir()
-        with self.assertRaisesRegex(ValueError, "--no-save"):
+        with self.assertRaisesRegex(ValueError, "--discard"):
             preempt.save_here()
 
     def test_snapshot_collects_tracked_changes_and_valid_pointers_only(self):

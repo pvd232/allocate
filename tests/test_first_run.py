@@ -75,7 +75,7 @@ class FirstRun(unittest.TestCase):
 
     def test_inferred_setup(self):
         """A checkout and active gcloud profile suffice, with one read per command."""
-        for words in (("init",), ("init", "--gcp-project", "active-lab"), ("doctor",)):
+        for words in (("init",), ("init", "--gcp", "active-lab"), ("doctor",)):
             with self.subTest(words=words):
                 self.context.reset_mock()
                 text = self.invoke(*words)
@@ -116,7 +116,7 @@ class FirstRun(unittest.TestCase):
             patch("builtins.input", return_value="other-lab"),
         ):
             text = self.invoke("init", expected=1)
-        self.assertIn("dgcloud init --gcp-project", text)
+        self.assertIn("dgcloud init --gcp", text)
         self.assertNotIn("auth login", text)
         self.assertNotIn("dgcloud cpu --plan", text)
         self.context.assert_called_once_with()
@@ -137,9 +137,9 @@ class FirstRun(unittest.TestCase):
             self.assertEqual(self.user.stat().st_mtime_ns, saved)
 
     def test_read_only_override(self):
-        project = ("--gcp-project", "other-lab")
+        project = ("--gcp", "other-lab")
         text = self.invoke("doctor", *project)
-        self.assertIn("dgcloud cpu --plan --gcp-project other-lab", text)
+        self.assertIn("dgcloud cpu --plan --gcp other-lab", text)
         result = json.loads(self.invoke("init", "--plan", "--json", *project))
         self.assertTrue(result["ok"])
         self.assertTrue(
@@ -151,7 +151,7 @@ class FirstRun(unittest.TestCase):
         self.route.return_value = [
             onboarding._finding("IAP", "Missing", "error", "dgcloud doctor network")
         ]
-        text = self.invoke("init", "--gcp-project", "other-lab", expected=1)
+        text = self.invoke("init", "--gcp", "other-lab", expected=1)
         self.assertIn("dgcloud doctor network", text)
         self.assertNotIn("dgcloud cpu --plan", text)
         self.assertFalse(self.user.exists())
@@ -159,7 +159,7 @@ class FirstRun(unittest.TestCase):
     def test_failed_override_keeps_admin_and_storage_remedies_scoped(self):
         """Fixing a failed setup must never target the active project by mistake."""
         self.route.side_effect = self.network_probe
-        project = ("--gcp-project", "other-lab")
+        project = ("--gcp", "other-lab")
         with (
             patch.object(onboarding.iap, "ready", return_value=False),
             patch.object(onboarding.network, "ready", return_value=True),
@@ -168,18 +168,18 @@ class FirstRun(unittest.TestCase):
             patch.object(onboarding.Cloud, "call", return_value=None) as lookup,
         ):
             text = self.invoke("init", *project, expected=1)
-            self.assertIn("dgcloud init --admin --gcp-project other-lab", text)
+            self.assertIn("dgcloud init --admin --gcp other-lab", text)
             self.assertNotIn("dgcloud cpu --plan", text)
             result = json.loads(
                 self.invoke("init", "--plan", "--viper", "--json", *project, expected=1)
             )
             rows = {row["name"]: row for row in result["checks"]}
             self.assertEqual(
-                rows["IAP"]["fix"], "dgcloud init --admin --gcp-project other-lab"
+                rows["IAP"]["fix"], "dgcloud init --admin --gcp other-lab"
             )
             for name in ("VIPER config", "VIPER bucket"):
                 self.assertIn(
-                    "dgcloud init --viper --gcp-project other-lab", rows[name]["fix"]
+                    "dgcloud init --viper --gcp other-lab", rows[name]["fix"]
                 )
             self.assertNotIn("Defaults", rows)
             lookup.assert_called_once()
@@ -189,7 +189,7 @@ class FirstRun(unittest.TestCase):
             self.assertEqual(config.resolve(repository=self.repo).project, "active-lab")
             default = self.invoke("init", expected=1)
             self.assertIn("dgcloud init --admin\n", default)
-            self.assertNotIn("--gcp-project", default)
+            self.assertNotIn("--gcp", default)
 
     def test_diagnostic_retries_keep_selected_project(self):
         """Commands without project flags cannot safely retry an override."""
@@ -211,10 +211,10 @@ class FirstRun(unittest.TestCase):
                     },
                 ),
                 (
-                    ["--gcp-project", "other-lab"],
+                    ["--gcp", "other-lab"],
                     {
-                        "route": "dgcloud doctor network --gcp-project other-lab",
-                        "image": "dgcloud doctor image --gcp-project other-lab",
+                        "route": "dgcloud doctor network --gcp other-lab",
+                        "image": "dgcloud doctor image --gcp other-lab",
                     },
                 ),
             ]:
@@ -238,7 +238,7 @@ class FirstRun(unittest.TestCase):
             side_effect=subprocess.CalledProcessError(1, "gcloud"),
         ):
             text = self.invoke("init", expected=1)
-        self.assertIn("dgcloud init --gcp-project", text)
+        self.assertIn("dgcloud init --gcp", text)
         self.assertNotIn("auth login", text)
         self.setup.assert_not_called()
 
@@ -246,7 +246,7 @@ class FirstRun(unittest.TestCase):
         path = self.repo / "dgcloud.toml"
         path.write_text('[cpu]\nduration = "2h"\n')
         before = path.stat().st_mtime_ns
-        text = self.invoke("init", "--gcp-project", "other-lab")
+        text = self.invoke("init", "--gcp", "other-lab")
         self.assertIn("this invocation only", text)
         self.assertEqual(path.stat().st_mtime_ns, before)
         self.assertFalse(self.user.exists())

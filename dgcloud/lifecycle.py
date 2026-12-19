@@ -1019,7 +1019,7 @@ def save_before_release(cloud, record, name):
     except ERRORS as error:
         raise RuntimeError(
             f"Warning: release cancelled. {error}\n"
-            f"To delete without saving, run dgcloud release {name} --no-save"
+            f"To delete without saving, run dgcloud release {name} --discard"
         ) from error
 
 

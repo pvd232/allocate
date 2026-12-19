@@ -37,10 +37,11 @@ def identity(vm):
     return BASE / str(vm["id"])
 
 
-def transport(local, peer):
+def transport(local, peer, *, shell=False):
     host = "compute." + str(peer["id"])
     known = identity(local) / host
-    if not known.is_file():
+    key = identity(local) / ("shell" if shell else "key")
+    if not known.is_file() or (shell and not key.is_file()):
         return None
     return [
         "ssh",
@@ -48,7 +49,7 @@ def transport(local, peer):
         "/dev/null",
         "-a",
         "-i",
-        str(identity(local) / "key"),
+        str(key),
         "-o",
         "IdentitiesOnly=yes",
         "-o",
@@ -103,11 +104,12 @@ def configure(vm, peer=None):
     key = folder / "key"
     with (folder / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if not key.exists():
-            subprocess.run(
-                ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)],
-                check=True,
-            )
+        for private in (key, folder / "shell"):
+            if not private.exists():
+                subprocess.run(
+                    ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(private)],
+                    check=True,
+                )
         import hashlib
 
         repo = hashlib.sha256((str(checkout) + "\0" + origin).encode()).hexdigest()
@@ -115,6 +117,7 @@ def configure(vm, peer=None):
             return {
                 "repo": repo,
                 "public": public(folder / "key.pub"),
+                "shell": public(folder / "shell.pub"),
                 "host": public(Path("/etc/ssh/ssh_host_ed25519_key.pub")),
             }
         if peer["repo"] != repo:
@@ -125,6 +128,11 @@ def configure(vm, peer=None):
             raise ValueError("Unexpected SSH configuration")
         tag = " dgcloud-peer-" + peer["id"]
         line = f'from="{peer["ip"]}",restrict,command="/usr/bin/rrsync -munge -no-del -no-lock {checkout}" {peer["public"]}{tag}'
+        grants = [line]
+        if peer.get("shell"):
+            grants.append(
+                f'from="{peer["ip"]}",restrict,pty {peer["shell"]} dgcloud-shell-{peer["id"]}'
+            )
         with os.fdopen(
             os.open(auth, os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600),
             "a+",
@@ -132,18 +140,50 @@ def configure(vm, peer=None):
             fcntl.flock(out, fcntl.LOCK_EX)
             out.seek(0)
             lines = out.read().splitlines()
-            if line not in lines:
-                out.write("\n" + line + "\n")
+            for grant in grants:
+                if grant not in lines:
+                    out.write("\n" + grant + "\n")
         (folder / host).write_text(host + " " + peer["host"] + "\n")
 
 
-def pair(cloud, name):
-    from . import lifecycle, ssh_config, transfer
+def login(cloud, short, name):
+    from . import lifecycle, metadata
+
+    rows = lifecycle.inventory(cloud)
+    local = lifecycle.local_name()
+    here = lifecycle.select(cloud, lifecycle.role(local), local, rows=rows)
+    peer = lifecycle.select(cloud, short, name, rows=rows)
+    if not peer or peer["status"] != "RUNNING" or peer["id"] == here["id"]:
+        raise ValueError(f"Expected another running {short} worker in {cloud.project}")
+    if (
+        metadata.read("instance/id")[0] != str(here["id"])
+        or metadata.read("project/project-id")[0] != cloud.project
+    ):
+        raise ValueError("Worker identity changed")
+    route = transport(here, peer, shell=True)
+    hint = f"On your launch computer run dgcloud ssh {short} --pair-shell for {cloud.project}."
+    if not route:
+        raise RuntimeError(hint)
+    ssh, ip = route
+    from . import progress
+
+    with progress.pause():
+        result = subprocess.call([*ssh, ip])
+    if result == 255:
+        raise RuntimeError(f"Private SSH failed. {hint}")
+    return result
+
+
+def pair(cloud, name, *, enable_shell=False):
+    from . import accounts, lifecycle, ssh_config, transfer
+    from .ownership import owner_id
 
     rows = [v for v in lifecycle.inventory(cloud) if v["status"] == "RUNNING"]
     targets = [v for v in rows if v["name"] == name]
     others = [v for v in rows if ssh_config.role(v["name"]) != ssh_config.role(name)]
     if len(targets) != 1 or len(others) != 1:
+        if enable_shell:
+            raise ValueError("Expected one running peer")
         return
     machines = [targets[0], others[0]]
 
@@ -178,14 +218,27 @@ def pair(cloud, name):
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         keys = list(pool.map(invoke, machines))
-        if keys[0]["repo"] != keys[1]["repo"]:
+        repo = keys[0]["repo"]
+        if repo != keys[1]["repo"] or not re.fullmatch("[0-9a-f]{64}", repo):
+            if enable_shell:
+                raise ValueError("Worker checkouts differ")
             return
+        pref = accounts.root() / "peer-shell" / owner_id(cloud) / repo
+        shell = enable_shell or pref.is_file()
         for vm, key in zip(machines, keys):
             key.update(ip=address(vm), id=str(vm["id"]))
-            for field in ("public", "host"):
+            for field in ("public", "host", "shell"):
                 if not re.fullmatch(r"ssh-ed25519 [A-Za-z0-9+/=]+", key[field]):
                     raise ValueError("Invalid public key")
+            if not shell:
+                key.pop("shell")
         list(pool.map(invoke, machines, keys[::-1]))
+        if enable_shell:
+            pref.parent.mkdir(parents=True, exist_ok=True)
+            pref.touch(mode=0o600)
+    if shell:
+        print("Paired CPU and GPU for SSH and transfers", file=sys.stderr)
+        return
     print("Paired CPU and GPU for direct transfers", file=sys.stderr)
 
 

@@ -681,7 +681,7 @@ def _parse_command(argv):
     p = command(
         "ssh",
         help="Set up or repair an SSH alias",
-        description="Update the SSH alias on this computer. For a local IDE, run this in a local terminal. Stale aliases are cleared when the VM is gone.",
+        description="On a worker, open a shell on its paired peer. On a computer, refresh the SSH alias for your terminal or IDE.",
     )
     p.add_argument(
         "target",
@@ -690,6 +690,11 @@ def _parse_command(argv):
         help="cpu or gpu",
     )
     p.add_argument("name", nargs="?", help=nomenclature.VM_NAME_HELP)
+    p.add_argument(
+        "--pair-shell",
+        action="store_true",
+        help="Allow mutual shell access for current and future matching workers in this account, project and checkout",
+    )
     for action, help_text in (
         ("stop", "Stop a VM and keep its disks and remaining runtime"),
         ("start", "Restart a stopped VM and restore its connections"),
@@ -1054,6 +1059,15 @@ def _run_configured(cli, args, settings, repo, launching):
     if args.kind == "scp":
         return transfer.existing(cloud, args.source, args.destination, args.plan)
     if args.kind == "ssh":
+        if lifecycle.local_name():
+            if args.pair_shell:
+                raise ValueError("Enable shell pairing from the launch computer")
+            return peers.login(cloud, args.target, args.name)
+        if args.pair_shell:
+            vm = lifecycle.select(cloud, args.target, args.name)
+            if not vm:
+                raise ValueError("No matching worker")
+            return peers.pair(cloud, vm["name"], enable_shell=True)
         return lifecycle.refresh(cloud, args.target, args.name)
     if args.kind == "update":
         return lifecycle.update_runtime(

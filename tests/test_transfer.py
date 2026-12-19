@@ -150,3 +150,28 @@ class Transfers(unittest.TestCase):
                 project.connection(None, None)
             run.assert_called_once()
             sleep.assert_not_called()
+
+    def test_shell_uses_paired_worker_only(self):
+        from dgcloud import peers
+
+        rows = [
+            {"name": f"dgcloud-{kind}-1-2", "id": str(i), "status": "RUNNING"}
+            for i, kind in enumerate(("cpu", "gpu"))
+        ]
+        cloud = SimpleNamespace(project="work")
+        with (
+            patch("dgcloud.lifecycle.inventory", return_value=rows),
+            patch("dgcloud.lifecycle.local_name", return_value=rows[0]["name"]),
+            patch(
+                "dgcloud.metadata.read", side_effect=[("0", None), ("work", None)] * 2
+            ),
+            patch("dgcloud.peers.transport", return_value=None) as route,
+            patch("dgcloud.peers.subprocess.call", return_value=0) as run,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "pair-shell"):
+                peers.login(cloud, "gpu", None)
+            run.assert_not_called()
+            route.return_value = (["ssh", "-a"], "10.1.1.1")
+            self.assertEqual(peers.login(cloud, "gpu", None), 0)
+            route.assert_called_with(rows[0], rows[1], shell=True)
+            run.assert_called_once_with(["ssh", "-a", "10.1.1.1"])

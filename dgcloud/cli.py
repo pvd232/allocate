@@ -36,6 +36,7 @@ from dgcloud import (
     network,
     nomenclature,
     onboarding,
+    peers,
     pricing,
     progress,
     project,
@@ -1319,6 +1320,8 @@ def launch(args, cloud, directory):
             file=sys.stderr,
         )
 
+    if source:
+        peers.try_pair(cloud, name)
     if upload:
         return transfer.deliver(
             cloud, lease, upload, upload_source, shell=not args.json

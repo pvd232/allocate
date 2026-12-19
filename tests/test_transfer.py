@@ -108,3 +108,45 @@ class Transfers(unittest.TestCase):
             self.assertNotIn("fixture", str(send.call_args.args))
             self.assertNotIn("github_deploy_key", lease)
             self.assertEqual(lease["github_parent_repository"], "example/repo")
+
+    def test_worker_uses_private_route_from_either_end(self):
+        rows = [
+            {"name": f"dgcloud-{kind}-1-2", "id": str(i), "status": "RUNNING"}
+            for i, kind in enumerate(("cpu", "gpu"))
+        ]
+        cloud = SimpleNamespace(account="worker", project="test")
+        for i in (0, 1):
+            with (
+                patch("dgcloud.lifecycle.inventory", return_value=rows),
+                patch("dgcloud.lifecycle.local_name", return_value=rows[i]["name"]),
+                patch(
+                    "dgcloud.metadata.read",
+                    side_effect=[(str(i), None), ("test", None)],
+                ),
+                patch("dgcloud.peers.root", return_value=Path.cwd()),
+                patch(
+                    "dgcloud.peers.transport", return_value=(["ssh", "-a"], "10.1.1.1")
+                ) as route,
+                patch("dgcloud.transfer.subprocess.run") as run,
+                patch("dgcloud.lifecycle.connection") as iap,
+            ):
+                transfer.existing(cloud, "cpu:README.md", "gpu:README.md", False)
+                iap.assert_not_called()
+                route.assert_called_once_with(rows[i], rows[1 - i])
+                self.assertEqual(run.call_args.args[0][-1 - i], "10.1.1.1:README.md")
+
+    def test_permanent_denial_stops_immediately(self):
+        from dgcloud import project
+
+        denied = SimpleNamespace(
+            returncode=1, stderr=b"Required 'compute.instances.get' permission"
+        )
+        with (
+            patch.object(project, "ssh_route", return_value=([], [])),
+            patch.object(project.subprocess, "run", return_value=denied) as run,
+            patch.object(project.time, "sleep") as sleep,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "compute.instances.get"):
+                project.connection(None, None)
+            run.assert_called_once()
+            sleep.assert_not_called()

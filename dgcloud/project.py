@@ -233,6 +233,16 @@ def connection(cloud, vm):
         )
         if not test.returncode:
             break
+        if any(
+            m in test.stderr
+            for m in (
+                b"Required 'compute.",
+                b"PERMISSION_DENIED",
+                b"Reauthentication failed",
+                b"cannot prompt during non-interactive execution",
+            )
+        ):
+            raise RuntimeError(test.stderr.decode(errors="replace")[-800:])
         if b"4033" in test.stderr:
             raise RuntimeError(
                 f"IAP denied SSH for {cloud.account} in {cloud.project}."

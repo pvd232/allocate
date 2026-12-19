@@ -49,10 +49,12 @@ dgcloud scp ./data cpu: --plan
 
 Launch with `--scp` to copy only the named data into the project after setup and enter SSH in an interactive terminal. The checkout, dependency installation, Lean build, recovery replay and save services still run. Automatic VIPER hydration and configured input downloads are skipped for this launch. A regular launch restores snapshots with up to four workers and reports verified snapshot sizes, including cache reuse.
 
-For a worker-to-worker copy, the launch computer verifies both VMs over IAP and opens a temporary SSH agent restricted to the two hosts for 120 seconds of authentication. The source sends files over private SSH to the destination. Both must permit private SSH connectivity. Payloads stay off the launch computer. No credential is installed by the transfer.
+When launched with the same checkout, one CPU and one GPU belonging to the same user and cloud project automatically exchange public keys over verified SSH. Each VM allows its peer to run restricted rsync in that checkout from the peer’s private IP. Run `dgcloud scp ./data gpu:` on the CPU even when your computer is offline. To repair pairing, run `dgcloud ssh gpu` on your launch computer.
+
+For a worker-to-worker copy initiated on your computer, the launch computer verifies both VMs over IAP and opens a temporary SSH agent restricted to the two hosts for 120 seconds of authentication. The source sends files over private SSH to the destination. Both must permit private SSH connectivity. Payloads stay off the launch computer. No credential is installed by the transfer.
  Standalone `scp` uses a running worker only. Paths after the colon start in its launch checkout. Use a full VM name for multiple matches. Specify `--account NAME` to select a saved profile once. Preview with `--plan`.
 
-Transfers use rsync over the selected account’s IAP route, show progress, and leave unrelated destination files alone. Rerun a transfer to resume. Existing matching paths can be overwritten. Symlinks, Git internals, and common credential files are skipped. Only transfer data you intend to share. The regular save policy applies to completed files. Use ignored paths for disposable inputs and VIPER for durable artifacts. Untracked binaries outside those paths can make a save partial and block release.
+Transfers use rsync over SSH, show progress, and leave unrelated destination files alone. Rerun a transfer to resume. Existing matching paths can be overwritten. Symlinks, Git internals, and common credential files are skipped. Only transfer data you intend to share. The regular save policy applies to completed files. Use ignored paths for disposable inputs and VIPER for durable artifacts. Untracked binaries outside those paths can make a save partial and block release.
 
 ### Automatic worker tunnels
 

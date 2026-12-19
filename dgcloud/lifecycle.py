@@ -512,6 +512,9 @@ def refresh(cloud, short, name):
     else:
         try:
             connect(cloud, vm)
+            from . import peers
+
+            peers.try_pair(cloud, vm["name"])
         except ERRORS:
             print(
                 f"Direct connection: {accounts.sdk_prefix()}gcloud compute ssh {vm['name']} --tunnel-through-iap "

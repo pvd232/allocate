@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import accounts, lifecycle, progress, ssh_config
+from . import accounts, lifecycle, metadata, peers, progress, ssh_config
 
 EXCLUDE = (
     ".git",
@@ -228,6 +228,30 @@ def transfer_agent(tmp, src, dst, user, known):
             agent.terminate()
 
 
+def worker_copy(cloud, here, peer, local, path, upload):
+    if (
+        metadata.read("instance/id")[0] != str(here["id"])
+        or metadata.read("project/project-id")[0] != cloud.project
+    ):
+        raise ValueError("Worker identity changed")
+    check(local, upload)
+    route = peers.transport(here, peer)
+    if not route:
+        raise RuntimeError(
+            f"Workers are unpaired. On your computer run dgcloud ssh {ssh_config.role(peer['name'])} --gcp-project {cloud.project} to pair them."
+        )
+    ssh, host = route
+    remote = host + ":" + path
+    ends = [str(local), remote] if upload else [remote, str(local)]
+    with progress.pause():
+        subprocess.run(
+            [*options(), "-e", shlex.join(ssh), "--", *ends],
+            check=True,
+            stdout=sys.stderr,
+        )
+    print("Transfer complete", file=sys.stderr)
+
+
 def direct(cloud, left, right, plan, *, expected=None):
     """Control both endpoints over IAP. The data socket stays inside the VPC."""
     validate_path(left[2])
@@ -245,6 +269,16 @@ def direct(cloud, left, right, plan, *, expected=None):
     )
     if plan:
         return
+    name = lifecycle.local_name()
+    if name in (source["name"], dest["name"]):
+        upload = name == source["name"]
+        here, peer, near, far = (
+            (source, dest, left, right) if upload else (dest, source, right, left)
+        )
+        local = peers.root() / near[2]
+        if local.resolve() != local:
+            raise ValueError("Unexpected project symlink")
+        return worker_copy(cloud, here, peer, local, far[2] or ".", upload)
     address = str(ipaddress.IPv4Address(dest["networkInterfaces"][0]["networkIP"]))
     if not ipaddress.ip_address(address).is_private:
         raise ValueError("Expected a private destination address")
@@ -317,12 +351,19 @@ def existing(cloud, source, destination, plan):
         return direct(cloud, left, right, plan)
     target, path, local, upload = endpoint(source, destination)
     check(local, upload)
-    vm = running(cloud, target)
+    name = lifecycle.local_name()
+    rows = lifecycle.inventory(cloud) if name else None
+    vm = running(cloud, target, rows)
     if plan:
         print(
             f"{cloud.account} · {cloud.project} · {vm['name']}\n{source} → {destination}"
         )
         return
+    if name:
+        here = running(cloud, name, rows)
+        if here["id"] == vm["id"]:
+            raise ValueError("Both paths are on this VM. Use cp.")
+        return worker_copy(cloud, here, vm, local, path, upload)
     lifecycle.connection(cloud, vm)
     return copy(cloud, vm, local, path, upload)
 

@@ -72,7 +72,17 @@ def public(path):
     return kind + " " + key
 
 
-def configure(vm, peer=None):
+def remember(owner, repo):
+    if not re.fullmatch("[0-9a-f]{32}", owner) or not re.fullmatch(
+        "[0-9a-f]{64}", repo
+    ):
+        raise ValueError("Invalid pairing scope")
+    pref = Path.home() / ".config/dgcloud/accounts/peer-shell" / owner / repo
+    pref.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    pref.touch(mode=0o600)
+
+
+def configure(vm, peer=None, owner=None):
     import fcntl
     import socket
     import urllib.request
@@ -122,6 +132,10 @@ def configure(vm, peer=None):
             }
         if peer["repo"] != repo:
             raise ValueError("Peer checkout differs")
+        if owner:
+            remember(owner, repo)
+        if "id" not in peer:
+            return
         host = "compute." + peer["id"]
         auth = BASE.parent / "authorized_keys"
         if auth.is_symlink():
@@ -144,6 +158,8 @@ def configure(vm, peer=None):
                 if grant not in lines:
                     out.write("\n" + grant + "\n")
         (folder / host).write_text(host + " " + peer["host"] + "\n")
+        if owner and peer.get("shell"):
+            (folder / (host + ".shell")).touch(mode=0o600)
 
 
 def login(cloud, short, name):
@@ -181,22 +197,46 @@ def pair(cloud, name, *, enable_shell=False):
     rows = [v for v in lifecycle.inventory(cloud) if v["status"] == "RUNNING"]
     targets = [v for v in rows if v["name"] == name]
     others = [v for v in rows if ssh_config.role(v["name"]) != ssh_config.role(name)]
-    if len(targets) != 1 or len(others) != 1:
+    local = lifecycle.local_name()
+    if local:
+        # Bind a nested launch to its actual parent even if another CPU is running.
+        others = [v for v in others if v["name"] == local]
+    if len(targets) != 1 or (enable_shell and len(others) != 1):
         if enable_shell:
             raise ValueError("Expected one running peer")
         return
-    machines = [targets[0], others[0]]
+    owner = owner_id(cloud)
+    scope = accounts.root() / "peer-shell" / owner
+    machines = targets + (others if len(others) == 1 else [])
+    if len(machines) == 1 and not scope.is_dir():
+        return
+    shell = False
 
     def invoke(vm, peer=None):
-        args = json.dumps([{"name": vm["name"], "id": str(vm["id"])}, peer])
-        if vm["name"] == lifecycle.local_name():
+        args = json.dumps(
+            [{"name": vm["name"], "id": str(vm["id"])}, peer, owner if shell else None]
+        )
+        if vm["name"] == local:
             return configure(*json.loads(args))
-        host, route = transfer.route_for(cloud, vm)
+        # A fresh child has an IAP host key from installation. Re-pair an
+        # existing child over its pinned shell if it was launched elsewhere.
         with tempfile.TemporaryDirectory() as tmp:
-            config = Path(tmp) / "config"
-            config.write_text(route)
-            result = subprocess.run(
-                [
+            direct = (
+                transport(others[0], vm, shell=True)
+                if local
+                and len(others) == 1
+                and (
+                    identity(others[0]) / ("compute." + str(vm["id"]) + ".shell")
+                ).is_file()
+                else None
+            )
+            if direct:
+                ssh, host = direct
+            else:
+                host, route = transfer.route_for(cloud, vm)
+                config = Path(tmp) / "config"
+                config.write_text(route)
+                ssh = [
                     "ssh",
                     "-a",
                     "-F",
@@ -205,9 +245,9 @@ def pair(cloud, name, *, enable_shell=False):
                     "BatchMode=yes",
                     "-o",
                     "ConnectTimeout=8",
-                    host,
-                    "/usr/bin/python3 -I - " + shlex.quote(args),
-                ],
+                ]
+            result = subprocess.run(
+                [*ssh, host, "/usr/bin/python3 -I - " + shlex.quote(args)],
                 input=Path(__file__).read_text(),
                 text=True,
                 capture_output=True,
@@ -219,12 +259,16 @@ def pair(cloud, name, *, enable_shell=False):
     with ThreadPoolExecutor(max_workers=2) as pool:
         keys = list(pool.map(invoke, machines))
         repo = keys[0]["repo"]
-        if repo != keys[1]["repo"] or not re.fullmatch("[0-9a-f]{64}", repo):
+        if not re.fullmatch("[0-9a-f]{64}", repo):
+            raise ValueError("Invalid repository identity")
+        pref = scope / repo
+        shell = enable_shell or pref.is_file()
+        if len(keys) == 1 or repo != keys[1]["repo"]:
             if enable_shell:
                 raise ValueError("Worker checkouts differ")
+            if shell:
+                invoke(targets[0], {"repo": repo})
             return
-        pref = accounts.root() / "peer-shell" / owner_id(cloud) / repo
-        shell = enable_shell or pref.is_file()
         for vm, key in zip(machines, keys):
             key.update(ip=address(vm), id=str(vm["id"]))
             for field in ("public", "host", "shell"):
@@ -234,8 +278,7 @@ def pair(cloud, name, *, enable_shell=False):
                 key.pop("shell")
         list(pool.map(invoke, machines, keys[::-1]))
         if enable_shell:
-            pref.parent.mkdir(parents=True, exist_ok=True)
-            pref.touch(mode=0o600)
+            remember(owner, repo)
     if shell:
         print("Paired CPU and GPU for SSH and transfers", file=sys.stderr)
         return

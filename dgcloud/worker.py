@@ -371,6 +371,34 @@ def select_image(cloud, kind, choice, source=None, *, with_tunnel=False):
     if kind == "gpu":
         if choice != "auto":
             raise ValueError("Choose cuda or a named Google CUDA image for the L4")
+        if source and seed.MARKER in source.manifests:
+            slug = project.project_slug(source.manifests)
+            details = project.selection(
+                cloud,
+                slug,
+                source.manifests,
+                source.revision,
+                source.bundle.parent / "source",
+                with_tunnel=with_tunnel,
+            )
+            if details["link"] and details.get("cache_capable"):
+                details.update(
+                    cache_image=details["link"],
+                    cache_image_id=details["image_id"],
+                    cache_disk_gib=details["image_disk_gib"],
+                    link=None,
+                    boot_image=IMAGES["gpu"],
+                    reason="Native CUDA boot + " + details["reason"],
+                )
+                return None, source.revision, details
+            if details.get("expected") and source.recovery is None:
+                details.update(
+                    match="build",
+                    image=details["expected"],
+                    boot_image=IMAGES["gpu"],
+                    reason="Build one verified CPU/GPU environment cache before allocating the native CUDA worker.",
+                )
+                return None, "", details
         return None, "", None
     details = None
     if source:
@@ -405,7 +433,7 @@ def select_image(cloud, kind, choice, source=None, *, with_tunnel=False):
             and source.recovery is None
             and (
                 seed.MARKER in source.manifests
-                and details["match"] != "exact"
+                and details["match"] == "fallback"
                 or details["match"] == "fallback"
                 and not adjacent_viper(source)
             )
@@ -489,6 +517,7 @@ def tools():
         *project.TUNNEL_RECIPE,
         "install_lean.sh",
         "project_seed.sh",
+        "claim_cache.sh",
         "sync_environment.sh",
         "worker.sh",
     )
@@ -606,6 +635,7 @@ def install(
         'cd "$HOME/tools/dgcloud"; tar -xf -; '
         f"DGCLOUD_SCP={int(minimal)} DGCLOUD_VERBOSE={int(verbose)} "
         + ("DGCLOUD_REQUIRE_OFFLINE=1 " if exact_seed else "")
+        + ("DGCLOUD_CACHE_DISK=1 " if vm.get("cache_image") else "")
         + "bash dgcloud/scripts/worker.sh "
         + shlex.join(args)
     )

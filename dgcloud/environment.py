@@ -7,8 +7,10 @@ import shutil
 import subprocess
 import sys
 import tomllib
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
+from threading import Lock
+from time import monotonic
 from urllib.parse import urlencode
 
 
@@ -221,6 +223,10 @@ def artifact_command(repo, revision, bucket):
 
 GIB = 1024**3
 RESTORE_WORKERS = 4
+# Large content-addressed blobs are restored by a single snapshot at a time.
+# Small shared metadata remains parallel so it cannot serialize the entire workspace.
+RESTORE_LARGE_BYTES = 64 * 1024**2
+RESTORE_RANGE_WORKERS = 16
 DISK_RESERVE = 5 * GIB
 
 
@@ -312,6 +318,118 @@ def fetch_artifacts(repo, command):
         raise RuntimeError("Git restored, but VIPER artifact recovery failed")
 
 
+def restore_snapshots(copies, restore_one, completed):
+    """Bound parallel restores without racing downloads of the same large blob.
+
+    The first successful import initializes VIPER's registry. Every subsequent
+    import still performs its own manifest and committed-version checks in VIPER.
+    """
+    if not copies:
+        return
+    jobs = [
+        (
+            item,
+            frozenset(
+                member.sha256
+                for member in item[1].source_files
+                if member.bytes >= RESTORE_LARGE_BYTES
+            ),
+            sum(member.bytes for member in item[1].source_files),
+        )
+        for item in copies
+    ]
+    # Initialize on a small snapshot rather than blocking all workers behind a
+    # large artifact. Then start the largest mutually independent payloads first.
+    initial = min(range(len(jobs)), key=lambda i: jobs[i][2])
+    completed(restore_one(jobs.pop(initial)[0]))
+    jobs.sort(key=lambda j: -j[2])
+    active = {}
+    with ThreadPoolExecutor(max_workers=RESTORE_WORKERS) as pool:
+        try:
+            while jobs or active:
+                occupied = set().union(*active.values())
+                while len(active) < RESTORE_WORKERS:
+                    index = next(
+                        (
+                            i
+                            for i, (_, keys, _) in enumerate(jobs)
+                            if keys.isdisjoint(occupied)
+                        ),
+                        None,
+                    )
+                    if index is None:
+                        break
+                    item, keys, _ = jobs.pop(index)
+                    active[pool.submit(restore_one, item)] = keys
+                    occupied.update(keys)
+                done, _ = wait(active, return_when=FIRST_COMPLETED)
+                for task in done:
+                    del active[task]
+                    completed(task.result())
+        finally:
+            for task in active:
+                task.cancel()
+
+
+class RestoreTransfers:
+    """Bound VIPER's sliced GCS downloads and report completed physical bytes."""
+
+    def __init__(self):
+        self.lock = Lock()
+        self.bytes = self.count = self.unique_bytes = 0
+        self.seen = set()
+        self.last_message = monotonic()
+
+    def configure(self, cloud):
+        # The dedicated GCS transfer preset disables slicing altogether; use
+        # the provider's independent range-worker setting instead.
+        provider = cloud.provider
+        per_snapshot = max(1, RESTORE_RANGE_WORKERS // RESTORE_WORKERS)
+        if hasattr(provider, "sliced_fetch_max_workers"):
+            provider.sliced_fetch_max_workers = min(
+                provider.sliced_fetch_max_workers, per_snapshot
+            )
+        if hasattr(provider, "max_workers"):
+            provider.max_workers = min(provider.max_workers, per_snapshot)
+        if hasattr(provider, "progress"):
+            provider.progress = self.progress
+
+    def progress(self, event):
+        if event.phase not in ("stream_fetch_start", "stream_fetch_done", "fetch_done"):
+            return
+        size = event.bytes or 0
+        with self.lock:
+            if event.phase == "stream_fetch_start":
+                if size >= RESTORE_LARGE_BYTES:
+                    print(
+                        f"DGCLOUD_STAGE Fetching VIPER payload · {size / 1e9:.2f} GB · "
+                        f"{self.bytes / 1e9:.2f} GB transferred",
+                        flush=True,
+                    )
+                return
+            self.count += 1
+            self.bytes += size
+            key = event.bucket, event.key
+            if key not in self.seen:
+                self.seen.add(key)
+                self.unique_bytes += size
+            if size >= RESTORE_LARGE_BYTES or monotonic() - self.last_message >= 5:
+                print(
+                    f"DGCLOUD_STAGE Downloaded VIPER · {self.count} objects · "
+                    f"{self.bytes / 1e9:.2f} GB transferred",
+                    flush=True,
+                )
+                self.last_message = monotonic()
+
+    def report(self):
+        print(
+            f"VIPER · {self.count} payload downloads · {len(self.seen)} distinct objects · "
+            f"{self.bytes / 1e9:.2f} GB transferred "
+            f"({self.unique_bytes / 1e9:.2f} GB distinct)",
+            flush=True,
+        )
+
+
 def import_copies(bucket, prefix, owner, workspace):
     """Import verified snapshot copies through the project's installed VIPER."""
     from viper.cloud import (
@@ -381,6 +499,8 @@ def import_copies(bucket, prefix, owner, workspace):
             flush=True,
         )
 
+    transfers = RestoreTransfers()
+
     def restore_one(item):
         # VIPER owns snapshot locks, digest checks and registry transactions.
         digest, copy = item
@@ -390,6 +510,7 @@ def import_copies(bucket, prefix, owner, workspace):
             targets=(target,),
             hydrate=hydrate,
             check_space=lambda needed: require_disk_space(objects, needed),
+            prepare_cloud=transfers.configure,
         )
         return digest, sum(member.bytes for member in copy.source_files)
 
@@ -408,17 +529,8 @@ def import_copies(bucket, prefix, owner, workspace):
         )
 
     print(f"DGCLOUD_STAGE Restoring VIPER · 0/{len(keys)} snapshots", flush=True)
-    if copies:
-        # Initialize a new registry once before opening parallel writers.
-        completed(restore_one(copies[0]))
-        with ThreadPoolExecutor(max_workers=RESTORE_WORKERS) as pool:
-            pending = [pool.submit(restore_one, item) for item in copies[1:]]
-            try:
-                for task in as_completed(pending):
-                    completed(task.result())
-            finally:
-                for task in pending:
-                    task.cancel()
+    restore_snapshots(copies, restore_one, completed)
+    transfers.report()
     if hydrate and (not count or required.intersection(pointers)):
         missing = sorted(required.intersection(pointers))
         raise RuntimeError(

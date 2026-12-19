@@ -203,6 +203,85 @@ def machine(cloud, region, *, base=None, image=None, nat=None, machine_type=None
         print(f"Released {role}  {vm['name']} and its disks", flush=True)
 
 
+def verify_gpu_cache(cloud, source, region, directory, *, verbose=False, kind="gpu"):
+    """Exercise cache-disk worker setup without changing aliases or restoring data."""
+    from dataclasses import replace
+
+    from . import worker
+
+    _, _, choice = worker.select_image(cloud, "gpu", "auto", source, with_tunnel=True)
+    if not choice or not choice.get("cache_image"):
+        raise ValueError("Build a verified project environment image first")
+    worker.ensure_source_bundle(source)
+    source = replace(source, bucket=None)
+    archive = worker.package(directory, source)
+    req = Request(
+        kind,
+        "STANDARD",
+        1200,
+        region,
+        test_image=True,
+        nat=cloud.settings.nat,
+        cache_image=choice["cache_image"],
+        cache_image_id=choice["cache_image_id"],
+        cache_disk_gib=choice["cache_disk_gib"],
+    )
+    vm = admit(cloud, req, plan(cloud, req))
+    try:
+        print(
+            f"Temporary {kind.upper()} cache verifier {vm['name']} in {vm['zone']}",
+            flush=True,
+        )
+        host = connection(cloud, vm)
+        worker.install(
+            host,
+            archive,
+            source,
+            cloud=cloud,
+            seed=True,
+            match=choice["match"],
+            verbose=verbose,
+            minimal=True,
+        )
+        _, ssh, flags = host
+        progress.stage(
+            "Verifying offline locked environment"
+            + (" and CUDA arithmetic" if kind == "gpu" else "")
+        )
+        command = (
+            'set -eu; cd "$HOME/projects/' + source.name + '"; '
+            'test -L .venv; findmnt -T "$(realpath .venv)"; '
+            'export PATH="$HOME/.local/bin:$PATH"; uv sync --locked --offline; '
+        )
+        if kind == "gpu":
+            command += (
+                "nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv; "
+            )
+            import shlex
+
+            smoke = (
+                "import importlib.util\n"
+                'if importlib.util.find_spec("torch"):\n'
+                " import torch\n"
+                " assert torch.cuda.is_available()\n"
+                ' assert torch.ones((16,16), device="cuda").sum().item() == 256\n'
+                " print(torch.__version__, torch.version.cuda, torch.cuda.get_device_name())\n"
+            )
+            command += ".venv/bin/python -c " + shlex.quote(smoke)
+        subprocess.run([*ssh, "--command=" + command, *flags], check=True, timeout=180)
+        print(
+            f"Verified {kind.upper()} cache"
+            + (" and CUDA arithmetic" if kind == "gpu" else ""),
+            flush=True,
+        )
+    finally:
+        release(cloud, vm["name"])
+        print(
+            f"Released {kind.upper()} cache verifier {vm['name']} and its disks",
+            flush=True,
+        )
+
+
 def ssh_route(cloud, vm):
     """Build the IAP route for the resolved account, project and VM."""
     ssh = [
@@ -597,6 +676,26 @@ def resolve(
                 manifests,
                 "Runtime and dependency files match.",
             )
+    # A verified project image is a package/build cache, not a source checkout.
+    # A changed pin or lock must not trigger a full rebuild: the worker verifies
+    # its current checkout, attempts an offline sync and fills only cache misses.
+    if seed.MARKER in manifests and choice == "auto":
+        now = datetime.now(UTC)
+        for candidate in candidates.values():
+            try:
+                age = now - datetime.fromisoformat(candidate["creationTimestamp"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if (
+                timedelta() <= age < timedelta(days=7)
+                and candidate["labels"].get("environment-cache") == "yes"
+            ):
+                return (
+                    candidate,
+                    name,
+                    None,
+                    "Reuse verified environment cache; independently verify current Python and Lean inputs and fill cache misses.",
+                )
     runtimes = {runtime_key(base, inputs): inputs for _, inputs in variants}
     compatible = "Ubuntu, Python and build recipe match. Launch syncs the current lock and fetches missing packages."
     for image in candidates.values():
@@ -689,6 +788,12 @@ def selection(
     }
     if not image:
         return dict(details, image="Ubuntu 24.04", match="fallback")
+    if seed.MARKER in files:
+        details.update(
+            image_id=image.get("id"),
+            image_disk_gib=int(image.get("diskSizeGb", 50)),
+            cache_capable=image["labels"].get("environment-cache") == "yes",
+        )
     if image["name"] == expected:
         return dict(details, image=expected, match="exact")
 
@@ -765,8 +870,10 @@ def build(
     # The exact digest proves the inputs for verified images that predate
     # compatibility labels. Preserve valid provenance on a no-op rebuild.
     runtime = runtime_key(base, files)
-    complete = labels.get("runtime") == runtime and re.fullmatch(
-        "[0-9a-f]{40}", labels.get("revision", "")
+    complete = (
+        labels.get("runtime") == runtime
+        and re.fullmatch("[0-9a-f]{40}", labels.get("revision", ""))
+        and (seed.MARKER not in files or labels.get("environment-cache") == "yes")
     )
     if preview:
         action = "Verify"
@@ -788,6 +895,7 @@ def build(
                     **labels,
                     "verified": "yes",
                     **({"tunnel": "yes"} if with_tunnel else {}),
+                    **({"environment-cache": "yes"} if seed.MARKER in files else {}),
                     "runtime": runtime,
                     "revision": revision,
                 },

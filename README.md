@@ -377,16 +377,28 @@ For a uv project using `viper-provenance = { path = "../viper", editable = true 
 set `viper-revision` under `[tool.dgcloud]` in `pyproject.toml` to a full 40-character
 Git commit. The launch host fetches that commit from the same GitHub owner's
 `viper` repository. CPU and GPU workers install it at `~/projects/viper` before
-locked sync. An automatic CPU launch with an editable VIPER dependency or selected
-Lean targets builds and verifies a source-bound image first if the exact build
-inputs have no verified image. The private source bundles are used only on the
-temporary builder and verifier disks; the image carries Python package and Lean
-build caches, not the repositories, credentials, or VIPER payloads. The image key
-includes locked Python inputs, the VIPER revision, and the project Lean tree.
-An ordinary experiment commit with unchanged build inputs retains the image.
-Use `dgcloud image build bami --with-tunnel` to prepare it explicitly, or
-`--image ubuntu` to bypass image preparation. An exact source-bound image must
-pass offline `uv sync` and `lake --no-build` on launch; no online fallback is used.
+locked sync. Each launch authenticates the selected source and the exact VIPER
+pin independently of the environment cache.
+
+A recent verified project image is reusable across changed source revisions and
+locks: CPU launches boot it directly, GPU launches retain the native NVIDIA CUDA
+boot image and attach a private, auto-deleting clone as a cache disk. Python
+sync attempts the locked environment offline first, fetching only cache misses.
+The cache disk keeps the virtual environment on the same filesystem as its wheel
+cache for hardlink installation. Lean toolchain and per-repository build inputs
+have separate fingerprints; Lake checks cached targets and incrementally builds
+changed components. A source revision change alone need not rebuild the image.
+A verified exact image still requires offline sync and `lake --no-build`.
+
+Use `dgcloud image build bami --with-tunnel` to prepare or explicitly refresh the
+reusable cache; automatic launches only build when no eligible cache exists.
+Inspect `dgcloud image inspect bami --cuda --json` to see the independent native
+CUDA image and environment cache. `dgcloud image verify bami` runs a temporary
+GPU verifier, including an offline sync and CUDA smoke test, then removes its
+VM and disks; `--cpu` validates the same secondary-cache path on a CPU.
+`--image ubuntu` or `--image cuda` bypasses automatic cache selection.
+The image only contains package/toolchain/build and optional tunnel caches;
+private source bundles and credentials stay on temporary builder/verifier disks.
 
 ### Turnkey project setup
 

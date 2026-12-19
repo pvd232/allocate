@@ -55,7 +55,14 @@ UNIT
     sudo -n systemctl daemon-reload
     sudo -n systemctl enable --now --quiet dgcloud-preemption.service
 fi
-if [[ $seed == 1 ]]; then
+if [[ ${DGCLOUD_CACHE_DISK:-0} == 1 ]]; then
+    echo "DGCLOUD_STAGE Mounting reusable environment cache"
+    bash "$scripts/claim_cache.sh"
+    export DGCLOUD_SEED_DIR=/mnt/dgcloud-cache/opt/allocate-seed
+    export UV_CACHE_DIR="$DGCLOUD_SEED_DIR/cache"
+    export UV_PROJECT_ENVIRONMENT="$DGCLOUD_SEED_DIR/environment"
+    export UV_LINK_MODE=hardlink
+elif [[ $seed == 1 ]]; then
     test -d /opt/allocate-seed
     bash "$scripts/claim_image.sh"
 fi
@@ -111,11 +118,15 @@ if [[ -f $infra/viper.bundle ]]; then
     printf 'VIPER %s installed at %s\n' "${10}" "$sibling"
 fi
 if [[ ${DGCLOUD_REQUIRE_OFFLINE:-0} == 1 ]]; then
-    sudo -n test -f /opt/allocate-seed/project-seed.json || { echo "Missing exact project image seed" >&2; exit 1; }
+    sudo -n test -f "${DGCLOUD_SEED_DIR:-/opt/allocate-seed}/project-seed.json" || { echo "Missing exact project image seed" >&2; exit 1; }
 fi
 if [[ -f uv.lock && -f pyproject.toml ]]; then
     if ! command -v uv >/dev/null; then
         bash "$scripts/install_uv.sh" "$HOME/.local/bin/uv"
+    fi
+    if [[ ${DGCLOUD_CACHE_DISK:-0} == 1 ]]; then
+        [[ ! -e .venv && ! -L .venv ]]
+        ln -s "$UV_PROJECT_ENVIRONMENT" .venv
     fi
     echo "DGCLOUD_STAGE Installing Python dependencies"
     bash "$scripts/sync_environment.sh" "$match" uv sync --locked

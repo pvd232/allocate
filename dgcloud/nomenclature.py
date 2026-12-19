@@ -64,7 +64,9 @@ def argument_metavar(prog, names):
             return VM_NAME
     if name == "project" and prog.endswith("image inspect"):
         return "PROJECT_OR_IMAGE_NAME"
-    if name == "project" and prog.endswith(("image build", "image update")):
+    if name == "project" and prog.endswith(
+        ("image build", "image update", "image verify")
+    ):
         return "PROJECT"
     return POSITIONAL_METAVARS.get(name)
 

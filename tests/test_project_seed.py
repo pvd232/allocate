@@ -101,7 +101,7 @@ class ProjectSeed(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "changed"):
             project.bootstrap({**files, "seed.py": b"tampered"}, archives)
 
-    def test_compatible_image_cannot_silently_replace_exact_project_seed(self):
+    def test_verified_compatible_image_reuses_cache_without_rebuilding(self):
         src = worker.Source(
             "demo",
             "main",
@@ -127,8 +127,10 @@ class ProjectSeed(unittest.TestCase):
             link, _, selected = worker.select_image(
                 Mock(project="lab"), "cpu", "auto", src
             )
-            self.assertIsNone(link)
-            self.assertEqual((selected["match"], selected["image"]), ("build", "new"))
+            self.assertEqual(link, "images/old")
+            self.assertEqual(
+                (selected["match"], selected["image"]), ("compatible", "old")
+            )
         with patch.object(
             project,
             "selection",

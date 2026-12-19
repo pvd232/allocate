@@ -179,6 +179,9 @@ def emit(kind, lease, direct, *, as_json=False):
     if "boot_disk_gib" in lease:
         field("Boot disk", f"{lease['boot_disk_gib']} GiB")
     field("Boot disk ID", lease["disk_id"])
+    if lease.get("cache_image"):
+        field("Cache image", lease["cache_image"])
+        field("Cache disk", f"{lease['cache_disk_gib']} GiB · {lease['cache_disk_id']}")
     field("Lease ID", lease["lease"])
 
     if lease.get("setup"):

@@ -1102,6 +1102,18 @@ def _run_configured(cli, args, settings, repo, launching):
         )
 
 
+def environment_cache_request(req, selection):
+    """Account for the private seed clone before placement/admission."""
+    if selection and selection.get("cache_image"):
+        return replace(
+            req,
+            cache_image=selection["cache_image"],
+            cache_image_id=selection["cache_image_id"],
+            cache_disk_gib=selection["cache_disk_gib"],
+        )
+    return req
+
+
 def launch(args, cloud, directory):
     """Share one pipeline from source selection through SSH for every worker."""
     upload = getattr(args, "scp", None)
@@ -1152,6 +1164,7 @@ def launch(args, cloud, directory):
         )
         source = replace(source, bucket=name)
     req = worker.size_workspace_disk(cloud, req, source, minimal=bool(upload))
+    req = environment_cache_request(req, selection)
     report = placement(cloud, req)
     inherited = None
     if (
@@ -1190,12 +1203,19 @@ def launch(args, cloud, directory):
         image, revision, selection = worker.select_image(
             cloud,
             args.kind,
-            selection["expected"],
+            "auto" if args.kind == "gpu" else selection["expected"],
             source,
             with_tunnel=bool(args.tunnel),
         )
-        if not image or selection["match"] != "exact":
-            raise RuntimeError("Check the verified CPU image or use --image ubuntu.")
+        if (
+            not selection
+            or selection["match"] != "exact"
+            or not (image or selection.get("cache_image"))
+        ):
+            raise RuntimeError(
+                "Check the verified environment image or use the native base image."
+            )
+        req = environment_cache_request(req, selection)
         # Building and testing a cache can outlast the original placement forecast.
         report = placement(cloud, req)
     req = replace(req, image=image)
@@ -1205,6 +1225,8 @@ def launch(args, cloud, directory):
         else image or IMAGES[args.kind]
     )
     details = {"boot_disk_gib": req.disk}
+    if req.cache_image:
+        details.update(cache_image=req.cache_image, cache_disk_gib=req.cache_disk_gib)
     if upload:
         details["scp"] = str(upload)
         details["hydrate"] = False
@@ -1313,7 +1335,8 @@ def launch(args, cloud, directory):
             archive,
             source,
             cloud=cloud,
-            seed=args.kind == "cpu"
+            seed=bool(req.cache_image)
+            or args.kind == "cpu"
             and bool(revision or image and "/projects/" + cloud.project + "/" in image),
             match=match,
             verbose=args.verbose,

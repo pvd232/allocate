@@ -251,6 +251,7 @@ EXAMPLES = {
         ("image --json", "Get the inventory as JSON"),
         ("image inspect .", "Explain which image this branch would use"),
         ("image build . --plan", "Preview a build without creating VMs"),
+        ("image verify .", "Verify a cache on a temporary native CUDA GPU"),
         ("image prune --plan", "Preview older images eligible for deletion"),
     ],
     "image list": [
@@ -261,6 +262,10 @@ EXAMPLES = {
         ("image inspect .", "Check compatibility with this checkout"),
         ("image inspect . --with-tunnel", "Check the Desktop Commander cache"),
         ("image inspect . --branch main", "Compare against committed main"),
+        (
+            "image inspect . --cuda",
+            "Inspect native CUDA and reusable environment cache",
+        ),
         ("image inspect . --json", "Read the image choice for this checkout as JSON"),
         (
             f"image inspect {nomenclature.IMAGE_NAME} --json",
@@ -275,6 +280,12 @@ EXAMPLES = {
         ),
         ("image build . --region us-west4", "Build and verify using temporary VMs"),
         ("image update . --branch main", "Refresh the cache for main"),
+    ],
+    "image verify": [
+        (
+            "image verify . --region us-west4",
+            "Run the temporary GPU verifier and remove its disks",
+        ),
     ],
     "image delete": [
         (

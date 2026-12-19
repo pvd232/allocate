@@ -133,6 +133,7 @@ class ExampleInvocations(unittest.TestCase):
             },
         )
         stub("project.build")
+        stub("project.verify_gpu_cache")
         image = {
             "name": VALUES["IMAGE_NAME"],
             "family": FAMILY,
@@ -433,8 +434,11 @@ class ExampleInvocations(unittest.TestCase):
                     self.effects["project.build"].call_args.kwargs["preview"],
                     "--plan" in words,
                 )
+            elif words[1:2] == ["verify"]:
+                self.effects["project.verify_gpu_cache"].assert_called_once()
             elif words[1:3] == ["inspect", "."]:
-                self.effects["project.selection"].assert_called_once()
+                if "--cuda" not in words:
+                    self.effects["project.selection"].assert_called_once()
             else:
                 self.assertTrue(self.effects["project.inventory"].called)
             if "." in words:

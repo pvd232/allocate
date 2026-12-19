@@ -17,14 +17,14 @@ case $match in
     exact|compatible|fallback) ;;
     *) echo "Unknown image match: $match" >&2; exit 2 ;;
 esac
-if [[ $match != exact ]] || ! UV_OFFLINE=1 install_locked "$@"; then
+if [[ $match == fallback ]] || ! UV_OFFLINE=1 install_locked "$@"; then
     if [[ $match == exact && ${DGCLOUD_REQUIRE_OFFLINE:-0} == 1 ]]; then
         cat "$log" >&2
         echo "Verified project image failed offline synchronization" >&2
         exit 1
     fi
-    if [[ $match == exact ]]; then
-        echo "Retrying Python setup with package access." >&2
+    if [[ $match != fallback ]]; then
+        echo "Synchronizing missing locked Python packages." >&2
     fi
     bash "$(dirname "$0")/build_tools.sh"
     install_locked "$@" || { status=$?; cat "$log" >&2; exit "$status"; }

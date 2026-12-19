@@ -11,6 +11,7 @@ import tomllib
 from pathlib import Path
 
 MARKER = "project-seed.json"
+LAYERS = "cache-layers.json"
 INPUTS = ("pyproject.toml", "uv.lock", ".python-version")
 SEED = Path("/opt/allocate-seed")
 
@@ -63,18 +64,64 @@ def identity(repo, revision, name, manifests):
     }
 
 
-def checked_identity(root, expected):
-    """Reconstruct the build identity from the fresh pinned Git checkouts."""
+def current_identity(root):
+    """Bind the actual source checkout to its own committed inputs and VIPER pin."""
     revision = git(root, "rev-parse", "HEAD").decode().strip()
     manifests = {k: git(root, "show", f"{revision}:{k}") for k in INPUTS}
-    if identity(root, revision, root.name, manifests) != expected:
-        raise ValueError("Project seed differs from checked-out build inputs")
-    if (
-        expected["viper_revision"]
+    actual = identity(root, revision, root.name, manifests)
+    if actual and (
+        actual["viper_revision"]
         and git(root.parent / "viper", "rev-parse", "HEAD").decode().strip()
-        != expected["viper_revision"]
+        != actual["viper_revision"]
     ):
         raise ValueError("Project seed VIPER checkout differs from its pin")
+    return actual
+
+
+def checked_identity(root, expected):
+    """Reconstruct the exact launch identity from the fresh pinned checkout."""
+    if current_identity(root) != expected:
+        raise ValueError("Project seed differs from checked-out build inputs")
+
+
+def fingerprint(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def layers(root, actual):
+    """Fingerprint independently replaceable wheel/runtime and Lean build inputs.
+
+    An editable package's source revision is never the Python cache key: uv
+    synchronizes the actual checkout and verifies its committed lock separately.
+    Lean caches are tied to each repository's Lean tree, toolchain and targets.
+    """
+    python = {
+        "runtime": actual["manifests"][".python-version"],
+        "lock": actual["manifests"]["uv.lock"],
+    }
+    repos = [root]
+    if actual["viper_revision"]:
+        repos.append(root.parent / "viper")
+    python["build"] = fingerprint(
+        [
+            tomllib.loads(git(repo, "show", "HEAD:pyproject.toml").decode()).get(
+                "build-system", {}
+            )
+            for repo in repos
+        ]
+    )
+    lean = {}
+    for directory, targets, name in builds(root, actual):
+        repo = directory.parent
+        toolchain = git(repo, "show", "HEAD:lean/lean-toolchain").decode().strip()
+        if not re.fullmatch(r"leanprover/lean4:v\d+\.\d+\.\d+", toolchain):
+            raise ValueError("Expected a pinned Lean release")
+        lean[name] = {
+            "tree": git(repo, "rev-parse", "HEAD:lean").decode().strip(),
+            "toolchain": toolchain,
+            "targets": targets,
+        }
+    return {"schema": 1, "project": actual["project"], "python": python, "lean": lean}
 
 
 def builds(root, expected):
@@ -93,56 +140,152 @@ def run(args, *, cwd=None, env=None):
     subprocess.run(args, cwd=cwd, env=env, check=True)
 
 
+def lake_build(directory, targets, *, verify=False):
+    print(
+        f"DGCLOUD_STAGE {'Checking cached' if verify else 'Building'} Lean targets · {directory.parent.name}",
+        flush=True,
+    )
+    run(
+        [
+            Path.home() / ".elan/bin/lake",
+            *(["--no-build"] if verify else []),
+            "build",
+            *targets,
+        ],
+        cwd=directory,
+    )
+
+
 def lake(root, expected, *, verify=False):
     for directory, targets, _ in builds(root, expected):
-        print(
-            f"DGCLOUD_STAGE {'Checking cached' if verify else 'Building'} Lean targets · {directory.parent.name}",
-            flush=True,
-        )
-        run(
-            [
-                Path.home() / ".elan/bin/lake",
-                *(["--no-build"] if verify else []),
-                "build",
-                *targets,
-            ],
-            cwd=directory,
-        )
+        lake_build(directory, targets, verify=verify)
 
 
-def move_seed(source, destination, *, privileged=False):
+def move_seed(source, destination, *, privileged=False, bind=False):
     if destination.exists() or destination.is_symlink():
         raise ValueError(f"Seed destination already exists: {destination}")
     destination.parent.mkdir(parents=True, exist_ok=True)
     prefix = ["sudo", "-n"] if privileged else []
-    run([*prefix, "mv", "-T", source, destination])
+    if bind:
+        # A writable image clone is already the backing store; copying it to the
+        # GPU boot disk needlessly transfers gigabytes and uses extra capacity.
+        destination.mkdir()
+        run([*prefix, "mount", "--bind", source, destination])
+        # The private backing disk is mounted by worker setup and survives a reboot.
+        # Record each bind only for that managed cache disk.
+        if source.is_relative_to(Path("/mnt/dgcloud-cache")):
+            if any(ch.isspace() for ch in str(source) + str(destination)):
+                raise ValueError("Unexpected whitespace in managed cache mount")
+            subprocess.run(
+                [*prefix, "tee", "-a", "/etc/fstab"],
+                input=(
+                    f"{source} {destination} none bind,nofail,"
+                    "x-systemd.requires-mounts-for=/mnt/dgcloud-cache 0 0\n"
+                ),
+                text=True,
+                stdout=subprocess.DEVNULL,
+                check=True,
+            )
+    else:
+        run([*prefix, "mv", "-T", source, destination])
     if privileged:
         run([*prefix, "chown", "-R", f"{os.getuid()}:{os.getgid()}", destination])
 
 
-def claim(root, *, strict=False, seed=SEED):
-    """Use the image's build cache only if the entire committed identity matches."""
+def seed_exists(path, kind="-d"):
+    return (
+        subprocess.run(["sudo", "-n", "test", kind, path], check=False).returncode == 0
+    )
+
+
+def seed_json(path):
+    return json.loads(subprocess.check_output(["sudo", "-n", "cat", path]))
+
+
+def claim(root, *, strict=False, seed=None):
+    """Claim validated donor layers and rebuild only changed Lean inputs.
+
+    A cache image can be a donor for a newer source revision. It never authenticates
+    the selected source; the current checkout and its own VIPER pin are checked
+    first. Exact image verification remains offline and never silently rebuilds.
+    """
+    seed = Path(seed if seed is not None else os.environ.get("DGCLOUD_SEED_DIR", SEED))
     marker = seed / MARKER
-    if (
-        not seed.is_dir()
-        or subprocess.run(["sudo", "-n", "test", "-f", marker], check=False).returncode
-    ):
+    if not seed.is_dir() or not seed_exists(marker, "-f"):
         if strict:
             raise ValueError("Missing exact project image seed")
         return False
-    expected = json.loads(subprocess.check_output(["sudo", "-n", "cat", marker]))
-    try:
-        checked_identity(root, expected)
-    except (ValueError, subprocess.CalledProcessError):
+    donor = seed_json(marker)
+    actual = current_identity(root)
+    if (
+        not actual
+        or donor.get("schema") != 1
+        or donor.get("project") != actual["project"]
+    ):
         if strict:
-            raise
+            raise ValueError("Project seed differs from checked-out build inputs")
         return False
-    targets = builds(root, expected)
-    if targets:
-        move_seed(seed / "elan", Path.home() / ".elan", privileged=True)
-        for directory, _, name in targets:
-            move_seed(seed / name, directory / ".lake", privileged=True)
-        lake(root, expected, verify=True)
+    exact = donor == actual
+    if strict and not exact:
+        raise ValueError("Project seed differs from checked-out build inputs")
+    current = layers(root, actual)
+    donor_layers = (
+        seed_json(seed / LAYERS) if seed_exists(seed / LAYERS, "-f") else None
+    )
+    if donor_layers is not None:
+        if (
+            donor_layers.get("schema") != 1
+            or donor_layers.get("project") != actual["project"]
+        ):
+            raise ValueError("Invalid image cache layer identity")
+        if strict and donor_layers != current:
+            raise ValueError(
+                "Image cache layer identity differs from checked-out build inputs"
+            )
+    targets = builds(root, actual)
+    if not targets:
+        return True
+    if not seed_exists(seed / "elan"):
+        if strict:
+            raise ValueError("Missing Lean toolchain in exact image")
+        return False
+    pins = {component["toolchain"] for component in current["lean"].values()}
+    if len(pins) != 1:
+        raise ValueError("Expected matching pinned Lean toolchains")
+    pin = next(iter(pins))
+    # Elan's on-disk directory spelling encodes its release pin. Keep the
+    # cached toolchain when the code changed, but do not try old binaries for
+    # an absent toolchain. Existing provisioning will install that new pin.
+    cached_toolchain = (
+        seed / "elan/toolchains" / pin.replace("/", "--").replace(":", "---")
+    )
+    toolchain_present = seed_exists(cached_toolchain / "bin/lean", "-x")
+    external = seed != SEED
+    if strict and not toolchain_present:
+        raise ValueError("Exact image lacks its committed Lean toolchain")
+    move_seed(seed / "elan", Path.home() / ".elan", privileged=True, bind=external)
+    if not toolchain_present:
+        return False
+    for directory, selected, name in targets:
+        exists = seed_exists(seed / name)
+        if strict and not exists:
+            raise ValueError(f"Missing exact Lean build cache: {name}")
+        component = current["lean"][name]
+        if exists:
+            # Always let Lake check the actual current source and dependency
+            # traces. This is crucial for old seed markers lacking layer keys.
+            move_seed(seed / name, directory / ".lake", privileged=True, bind=external)
+        same_component = (
+            donor_layers is None or donor_layers.get("lean", {}).get(name) == component
+        )
+        if exists and (strict or same_component):
+            try:
+                lake_build(directory, selected, verify=True)
+                continue
+            except subprocess.CalledProcessError:
+                if strict:
+                    raise
+        lake_build(directory, selected)
     return True
 
 
@@ -276,6 +419,7 @@ def image_check(mode, target=SEED):
             for directory, _, name in targets:
                 move_seed(directory / ".lake", target / name)
         (target / MARKER).write_bytes((work / MARKER).read_bytes())
+        (target / LAYERS).write_text(json.dumps(layers(root, expected), sort_keys=True))
     elif not claim(root, strict=True, seed=target):
         raise ValueError("Missing project seed on the verifier")
     print(

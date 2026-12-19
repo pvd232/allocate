@@ -306,8 +306,19 @@ def _boot_size(vm):
     return None
 
 
+def _storage_size(vm):
+    """Count all balanced persistent disks, rejecting incomplete size information."""
+    disks = vm.get("disks")
+    if not _boot_size(vm) or not isinstance(disks, list):
+        return None
+    sizes = [str(d.get("diskSizeGb")) if isinstance(d, dict) else "" for d in disks]
+    if any(not size.isdecimal() or int(size) <= 0 for size in sizes):
+        return None
+    return sum(map(int, sizes))
+
+
 def cost(cloud, targets, duration, *, as_json=False):
-    """Print compute and boot disk charges within the requested window."""
+    """Print compute and persistent disk charges within the requested window."""
     from .pricing import price_list, rate_model, rate_note, valid_rate
 
     workers = report_rows(cloud, targets, as_json=as_json)
@@ -338,9 +349,9 @@ def cost(cloud, targets, duration, *, as_json=False):
         if model not in ("standard", "spot"):
             row["error"] = "Unsupported provisioning model."
             continue
-        size = _boot_size(vm)
+        size = _storage_size(vm)
         if not size:
-            row["error"] = "Missing boot disk size."
+            row["error"] = "Missing persistent disk size."
             continue
         row["rate_model"] = model
         pending.append((row, (machine, region, model), size))
@@ -539,6 +550,7 @@ def checked(cloud, record):
     if not vm:
         raise RuntimeError("VM disappeared. Check dgcloud status before retrying.")
     leases.verify(record, vm, disk, project=cloud.project, owner=owner_id(cloud))
+    leases.verify_cache_disk(cloud, record)
     sched = vm["scheduling"]
     if (
         sched.get("provisioningModel") != record["model"]
@@ -952,6 +964,7 @@ def save_before_release(cloud, record, name):
     if not vm:
         return  # An expired VM can still have a lease to reconcile.
     leases.verify(record, vm, disk, project=cloud.project, owner=owner)
+    leases.verify_cache_disk(cloud, record)
     try:
         result = save_one(cloud, dict(vm, zone=record["zone"]))
         if result.startswith("partial · "):

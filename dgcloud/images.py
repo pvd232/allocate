@@ -22,9 +22,22 @@ def parser(group, *, region_name):
         "inspect", "Show the boot choice for a project or inspect an image by name"
     )
     build = command("build", "Build or refresh a CPU image", aliases=["update"])
+    verify = command(
+        "verify", "Verify the environment cache on a temporary native CUDA GPU"
+    )
+    verify.add_argument(
+        "--cpu",
+        action="store_true",
+        help="Verify the same cache disk on a CPU base image",
+    )
+    inspect.add_argument(
+        "--cuda",
+        action="store_true",
+        help="Inspect native CUDA + environment cache selection",
+    )
     for sub in (listing, inspect):
         sub.add_argument("--json", action="store_true", help="Print JSON")
-    for sub in (inspect, build):
+    for sub in (inspect, build, verify):
         sub.add_argument(
             "project",
             help="Project name (GitHub first), checkout path or repository URL",
@@ -35,6 +48,10 @@ def parser(group, *, region_name):
             action="store_true",
             help="Include the Desktop Commander tool cache for this project",
         )
+    verify.add_argument(
+        "--region", type=region_name, default="us-west4", help="Verification region"
+    )
+    verify.add_argument("--verbose", action="store_true", help="Show setup output")
     build.add_argument(
         "--region",
         type=region_name,
@@ -90,6 +107,15 @@ def _from_checkout(cloud, args):
             Path(directory),
             bundle=False,
         )
+        if args.action == "verify":
+            return project.verify_gpu_cache(
+                cloud,
+                source,
+                args.region,
+                Path(directory),
+                verbose=args.verbose,
+                **({"kind": "cpu"} if args.cpu else {}),
+            )
         if args.action in ("build", "update"):
             slug = project.project_slug(source.manifests)
             region = args.region or next(iter(cloud.settings.regions), "us-west4")
@@ -104,8 +130,20 @@ def _from_checkout(cloud, args):
                 **({"source": source} if seed.MARKER in source.manifests else {}),
             )
         _, _, result = worker.select_image(
-            cloud, "cpu", "auto", source, with_tunnel=args.with_tunnel
+            cloud,
+            "gpu" if getattr(args, "cuda", False) else "cpu",
+            "auto",
+            source,
+            with_tunnel=args.with_tunnel,
         )
+    if result is None:
+        result = {
+            "project": source.name,
+            "revision": source.revision,
+            "image": worker.IMAGES["gpu"],
+            "match": "fallback",
+            "reason": "Native CUDA image; project has no reusable environment seed.",
+        }
     if args.json:
         print(json.dumps(result))
     else:
@@ -124,7 +162,7 @@ def is_image_name(value):
 
 def run(cloud, args):
     """Dispatch one operation and recheck the identity of each deletion target."""
-    if args.action in ("build", "update"):
+    if args.action in ("build", "update", "verify"):
         return _from_checkout(cloud, args)
     if args.action == "inspect":
         if not is_image_name(args.project):

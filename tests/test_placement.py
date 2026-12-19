@@ -160,6 +160,20 @@ class PricedPlacement(unittest.TestCase):
             for row in pricing.placement(self.cloud, req or self.req)["ranked"]
         ]
 
+    def test_launch_prefers_verified_existing_gateway_without_degrading_capacity(self):
+        from dataclasses import replace
+        original = self.plan.side_effect
+        def gateway(*args, **kwargs):
+            report = original(*args, **kwargs)
+            for row in report["ranked"]:
+                row["network"]["create"] = row["region"] != EAST
+            return report
+        self.plan.side_effect = gateway
+        req = replace(Request("gpu", "SPOT", 3600), prefer_ready_network=True)
+        self.assertEqual(self.order(req)[0], EAST)
+        self.assertEqual(set(self.order(req)), {EAST, WEST, MID})
+        self.assertEqual(self.order(replace(req, prefer_ready_network=False))[0], WEST)
+
     def test_model_price_first_and_advisor_order_for_ties(self):
         self.assertEqual(self.order(), [WEST, MID, EAST])
         self.assertEqual(

@@ -5,6 +5,7 @@ import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from urllib.parse import urlencode
 
 from . import locations, progress
 from .cloud import ApiError
@@ -71,6 +72,7 @@ class Request:
     cache_image: str | None = None
     cache_disk_gib: int = 50
     cache_image_id: str | None = None
+    prefer_ready_network: bool = False
 
     def __post_init__(self):
         if self.kind not in ("cpu", "gpu"):
@@ -250,8 +252,61 @@ def forecast(cloud, req, region, zones):
     return rows, "capacity advisor"
 
 
-def regional(cloud, req, region, global_quotas):
+def offered_gpu_zones(cloud, req):
+    """Read a complete filtered GPU machine inventory or fall back to zone GETs.
+
+    Never interpret a partial or unauthorized aggregate response as stockout.
+    The inventory describes machine support, not current capacity or quota.
+    """
+    params = {
+        "filter": f"name = {req.machine}",
+        "maxResults": 500,
+        "returnPartialSuccess": "true",
+        "fields": "nextPageToken,unreachables,items/*(warning/code,machineTypes(name,zone,accelerators))",
+    }
+    zones, tokens = set(), set()
+    while True:
+        try:
+            page = cloud.call("/aggregated/machineTypes?" + urlencode(params))
+        except (ApiError, OSError):
+            return None
+        if not isinstance(page, dict) or page.get("unreachables"):
+            return None
+        items = page.get("items")
+        if not isinstance(items, dict):
+            return None
+        for scope, group in items.items():
+            if not isinstance(group, dict) or group.get("warning", {}).get("code") not in (
+                None, "NO_RESULTS_ON_PAGE"
+            ):
+                return None
+            for machine in group.get("machineTypes", []):
+                zone = scope.removeprefix("zones/")
+                if (
+                    scope != f"zones/{zone}"
+                    or machine.get("zone", "").rsplit("/", 1)[-1] != zone
+                    or machine.get("name") != req.machine
+                ):
+                    return None
+                if any(
+                    a.get("guestAcceleratorType") == "nvidia-l4"
+                    and a.get("guestAcceleratorCount") == 1
+                    for a in machine.get("accelerators", [])
+                ):
+                    zones.add(zone)
+        token = page.get("nextPageToken")
+        if not token:
+            return zones
+        if token in tokens:
+            return None
+        tokens.add(token)
+        params["pageToken"] = token
+
+
+def regional(cloud, req, region, global_quotas, offered=None):
     """Filter a region by quota, machine availability and egress policy."""
+    if offered is not None and not any(z.rsplit("-", 1)[0] == region for z in offered):
+        raise ValueError(f"{req.machine} not offered")
     info = cloud.call(f"/regions/{region}")
     if info["status"] != "UP":
         raise ValueError("Region unavailable")
@@ -261,6 +316,10 @@ def regional(cloud, req, region, global_quotas):
         zone = url.rsplit("/", 1)[-1]
         if zone.rsplit("-", 1)[0] != region:
             raise ValueError("Unexpected zone")
+        if offered is not None:
+            if zone in offered:
+                zones.append(zone)
+            continue
         machine = cloud.call(f"/zones/{zone}/machineTypes/{req.machine}", missing=True)
         if machine and (
             req.kind == "cpu"
@@ -300,9 +359,12 @@ def plan(cloud, req, *, regions=None):
     global_quotas = {r["metric"]: r for r in cloud.call("")["quotas"]}
     choices = []
     excluded = {}
+    # One filtered list replaces dozens of per-zone requests on worldwide GPU launches.
+    offered = offered_gpu_zones(cloud, req) if req.kind == "gpu" and len(regions) > 3 else None
     with ThreadPoolExecutor(max_workers=10) as pool:
         tasks = {
-            r: pool.submit(regional, cloud, req, r, global_quotas) for r in regions
+            r: pool.submit(regional, cloud, req, r, global_quotas, **({"offered": offered} if offered is not None else {}))
+            for r in regions
         }
         for region, task in tasks.items():
             try:

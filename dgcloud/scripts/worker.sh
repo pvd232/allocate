@@ -4,7 +4,15 @@ set -euo pipefail
 umask 077
 infra=$PWD
 scripts=$infra/dgcloud/scripts
-trap 'rm -f -- "$infra/source.bundle" "$infra/viper.bundle" "$infra/recovery.tar.gz"' EXIT
+tunnel_pid=
+cleanup() {
+    if [[ -n $tunnel_pid ]]; then
+        kill "$tunnel_pid" 2>/dev/null || true
+        wait "$tunnel_pid" 2>/dev/null || true
+    fi
+    rm -f -- "$infra/source.bundle" "$infra/viper.bundle" "$infra/recovery.tar.gz"
+}
+trap cleanup EXIT
 settings=$1 model=$2 seed=$3
 shift 3
 project=${1:-}
@@ -65,6 +73,18 @@ if [[ ${DGCLOUD_CACHE_DISK:-0} == 1 ]]; then
 elif [[ $seed == 1 ]]; then
     test -d /opt/allocate-seed
     bash "$scripts/claim_image.sh"
+fi
+# The cache is mounted before the tunnel tools may claim their private seed.
+# Tunnel health is independent of checkout, Python, Lean and input restoration.
+# Wait for its verified control-plane connection before declaring readiness.
+if [[ -n ${DGCLOUD_TUNNEL_RESOURCE:-} ]]; then
+    echo "DGCLOUD_STAGE Starting OpenAI tunnel"
+    (
+        cd "$infra"
+        exec flock -w 120 dgcloud /usr/bin/python3 -IB dgcloud/tunnel.py setup \
+            "$DGCLOUD_TUNNEL_RESOURCE" "$DGCLOUD_TUNNEL_INSTANCE"
+    ) &
+    tunnel_pid=$!
 fi
 if [[ -z $project ]]; then
     bucket=${2:-}
@@ -159,4 +179,10 @@ UNIT
     sudo -n systemctl daemon-reload
     sudo -n systemctl enable --now --quiet dgcloud-autosave.service
     echo 'Automatic saves · every 5 minutes and before expiry'
+fi
+
+if [[ -n $tunnel_pid ]]; then
+    echo "DGCLOUD_STAGE Waiting for OpenAI tunnel"
+    wait "$tunnel_pid"
+    tunnel_pid=
 fi

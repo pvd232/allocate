@@ -303,10 +303,14 @@ def connection(cloud, vm):
     """Wait for IAP SSH readiness and return the worker command components."""
     ssh, flags = ssh_route(cloud, vm)
     progress.stage("Waiting for SSH through IAP")
-    for attempt in range(1, 13):
-        progress.detail(f"attempt {attempt}/12")
+    # A long connect timeout just delays observing a boot that became ready.
+    # Retain a generous retry window and use the original route for real work.
+    probe_flags = ["ConnectTimeout=5" if flag == "ConnectTimeout=10" else flag for flag in flags]
+    deadline = time.monotonic() + 240
+    for attempt in range(1, 31):
+        progress.detail(f"attempt {attempt}/30")
         test = subprocess.run(
-            [*ssh, "--command=true", *flags],
+            [*ssh, "--command=true", *probe_flags],
             check=False,
             capture_output=True,
             timeout=60,
@@ -327,7 +331,9 @@ def connection(cloud, vm):
             raise RuntimeError(
                 f"IAP denied SSH for {cloud.account} in {cloud.project}."
             )
-        time.sleep(3)
+        if time.monotonic() >= deadline:
+            raise TimeoutError("IAP SSH did not become ready within 240 seconds")
+        time.sleep(1)
     else:
         raise RuntimeError(test.stderr.decode(errors="replace")[-800:])
     return vm, ssh, flags

@@ -88,7 +88,7 @@ New launches pick up the setting automatically. For a running worker, refresh it
 
 Use `dgcloud spot cpu` or `dgcloud spot gpu` to compare Spot and Standard prices. Preview the launch order with `dgcloud cpu --spot --plan` or `dgcloud gpu --standard --duration 8h --plan`. CPU and GPU workers default to interruptible Spot capacity. Use `--standard` for uninterrupted scheduling or leases under one hour. CPUs default to US regions. GPUs search all regions returned by Compute Engine. Limit the search with `--region us` or a specific region. Set `gcp.regions` to change the search area. A single-region launch or preview skips the price lookup. Use `dgcloud spot gpu --region asia-east1` to check both rates for one region.
 
-The CLI checks quotas, machine availability and networking. Spot requires at least an hour of forecast availability. Previews and launches rank eligible zones by hourly compute price. Capacity advice breaks ties. Zones with missing prices follow priced zones. If the catalog is unavailable, dgcloud keeps the eligible zones in advisor order within each latency group.
+The CLI checks quotas, machine availability and networking. Spot requires at least an hour of forecast availability. Launches and their previews prefer eligible regions with a ready NAT gateway, then rank by hourly compute price within each network and latency group. This avoids waiting to create a gateway when a verified one already serves the region, even if creating a new gateway would give a cheaper worker. Capacity advice breaks ties. Zones with missing prices follow priced zones. The standalone `dgcloud spot` comparison remains price-first. If the catalog is unavailable, dgcloud keeps the eligible zones in advisor order within each group.
 
 GPU prices include the G2 cores, memory and one L4. Flex-start estimates use the Standard rate. Plan prices exclude disks and networking. `dgcloud cost` includes boot disk charges and uses observed runtime. The preview groups consecutive zones with identical offers. Use `--json` for individual zones and their available `compute_usd_per_hour` and `rate_model` fields.
 
@@ -265,7 +265,7 @@ version = "latest"
 
 The worker fetches the secret at service startup and keeps the credentials in memory-backed storage. The receipt reports readiness after a local tool check and a successful poll. Select the tunnel in your private MCP app and verify the VM name with `hostname`.
 
-CPU launches with `--tunnel` use a separate cache with Node.js, Desktop Commander and the tunnel client. Prebuild it with `dgcloud image build . --with-tunnel`. GPU and base-image launches install those tools on the worker when you request a tunnel.
+CPU launches with `--tunnel` use a separate cache with Node.js, Desktop Commander and the tunnel client. Prebuild it with `dgcloud image build . --with-tunnel`. GPU launches reuse verified tunnel tools on their private environment-cache disk when available; other launches install missing tools on the worker. Tunnel startup overlaps project setup after mounting the cache. The launch completes only after both the tunnel and the authenticated SSH shortcut are verified.
 
 ### CPU image recipe versions
 

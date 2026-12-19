@@ -156,7 +156,15 @@ def install_service(path, service):
             ).returncode
             == 0
         ):
-            tools.claim(TOOLS)
+            source = Path(tools.SEED).resolve()
+            if source.is_relative_to(Path("/mnt/dgcloud-cache")):
+                # Keep the verified private GPU cache on its attached disk;
+                # moving it across devices copies the entire Node tree.
+                from dgcloud.seed import move_seed
+
+                move_seed(source, TOOLS, privileged=True, bind=True)
+            else:
+                tools.claim(TOOLS)
         else:
             tools.install(TOOLS)
     tools.check(TOOLS)

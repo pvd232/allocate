@@ -342,6 +342,21 @@ class Tunnel(unittest.TestCase):
                     ["enable", "--now", "--quiet", tunnel.SERVICE],
                 )
 
+    def test_gpu_tunnel_seed_stays_on_private_cache_disk(self):
+        cache = Path("/mnt/dgcloud-cache/opt/allocate-seed/tunnel")
+        with (
+            patch.object(tunnel, "TOOLS", self.home / "terminal"),
+            patch.object(tunnel_tools, "SEED", str(cache)),
+            patch.object(tunnel_tools, "claim") as claim,
+            patch("dgcloud.seed.move_seed") as move,
+            patch.object(tunnel_tools, "check"),
+            patch.object(tunnel_tools, "probe"),
+            patch.object(subprocess, "run", return_value=Mock(returncode=0)),
+        ):
+            tunnel.install_service(self.home / "service", "unit")
+            move.assert_called_once_with(cache, self.home / "terminal", privileged=True, bind=True)
+            claim.assert_not_called()
+
     def test_installer_and_local_probe(self):
         with patch.object(worker.progress, "run_setup") as install:
             archive = self.home / "worker.tar"
@@ -361,7 +376,8 @@ class Tunnel(unittest.TestCase):
                     tunnel=ref,
                 )
                 cmd = install.call_args.args[0][-1]
-                self.assertEqual("dgcloud/tunnel.py setup" in cmd, bool(ref))
+                self.assertEqual("DGCLOUD_TUNNEL_RESOURCE=" in cmd, bool(ref))
+                self.assertEqual("DGCLOUD_TUNNEL_INSTANCE=42" in cmd, bool(ref))
                 self.assertEqual(REFERENCE in cmd, bool(ref))
         with (
             patch.object(

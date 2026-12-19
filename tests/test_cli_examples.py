@@ -546,6 +546,61 @@ class ExampleInvocations(unittest.TestCase):
             runpy.run_path(str(CLI), run_name="__main__")
         return json.loads(out.getvalue())
 
+    def test_github_grant_runs_during_install_and_failure_rolls_back(self):
+        from threading import Event
+
+        started, installed = Event(), Event()
+        self.effects["worker.prepare"].return_value = replace(
+            self.source, origin="https://github.com/example/demo.git"
+        )
+
+        def grant(*args, **kwargs):
+            started.set()
+            self.assertTrue(installed.wait(5))
+            raise RuntimeError("grant denied")
+
+        def install(*args, **kwargs):
+            self.assertTrue(started.wait(5))
+            installed.set()
+            return []
+
+        self.effects["worker.install"].side_effect = install
+        self.effects["leases.release"].side_effect = None
+        with (
+            patch("dgcloud.deploy_keys.reap"),
+            patch("dgcloud.deploy_keys.provision", side_effect=grant),
+            self.assertRaises(SystemExit) as error,
+        ):
+            self.launch_json("cpu", ".", "--ssh")
+        self.assertEqual(error.exception.code, 1)
+        self.assertTrue(installed.is_set())
+        self.effects["leases.release"].assert_called_once_with(
+            self.cloud, VALUES["VM_NAME"]
+        )
+        self.effects["lifecycle.connect"].assert_not_called()
+
+    def test_packaging_runs_during_placement_but_finishes_before_admission(self):
+        from threading import Event
+
+        started, planned = Event(), Event()
+        original = self.effects["pricing.placement"].side_effect
+
+        def package(*args):
+            started.set()
+            self.assertTrue(planned.wait(5))
+            return Path("/tmp/worker.tar")
+
+        def placement(*args):
+            self.assertTrue(started.wait(5))
+            planned.set()
+            return original(*args)
+
+        self.effects["worker.package"].side_effect = package
+        self.effects["pricing.placement"].side_effect = placement
+        self.launch_json("cpu", ".", "--ssh")
+        self.assertEqual(self.effects["worker.install"].call_args.args[1], Path("/tmp/worker.tar"))
+        self.effects["leases.admit"].assert_called_once()
+
     def test_github_name_precedes_checkout_for_cpu_and_gpu(self):
         url = "git@github.com:owner/viper.git"
         for kind in ("cpu", "gpu"):

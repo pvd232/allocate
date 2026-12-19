@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 from contextlib import contextmanager, redirect_stdout
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from functools import partial
 from itertools import groupby
@@ -1140,6 +1141,7 @@ def launch(args, cloud, directory):
         nat=args.nat,
         machine_type=args.machine,
         data_region=upload_source["zone"].rsplit("-", 1)[0] if upload_source else None,
+        prefer_ready_network=True,
     )
 
     def inputs():
@@ -1168,146 +1170,151 @@ def launch(args, cloud, directory):
             else buckets.select(cloud, source.bucket)
         )
         source = replace(source, bucket=name)
-    req = worker.size_workspace_disk(cloud, req, source, minimal=bool(upload))
-    req = environment_cache_request(req, selection)
-    report = placement(cloud, req)
-    inherited = None
-    if (
-        source
-        and git_access._github_slug(source.origin)
-        and cloud.account == cloud.service_account
-        and not args.plan
-        and report["ranked"]
-    ):
-        inherited = deploy_keys.nested_identity(cloud, source)
-    if source and not args.plan and report["ranked"] and name == buckets.default(cloud):
-        buckets.ensure(cloud, name)
-    label = None
-    if args.tunnel and not args.plan and report["ranked"]:
-        label = worker.prepare_tunnel(cloud, args.tunnel)
-    if (
-        selection
-        and selection["match"] == "build"
-        and report["ranked"]
-        and not args.plan
-    ):
-        region = report["ranked"][0]["region"]
-        with redirect_stdout(sys.stderr):
-            print(selection["reason"], flush=True)
-            project.build(
-                cloud,
-                selection["project"],
-                source.manifests,
-                source.revision,
-                region,
-                with_tunnel=bool(args.tunnel),
-                nat=req.nat,
-                verbose=args.verbose,
-                **({"source": source} if seed.MARKER in source.manifests else {}),
-            )
-        image, revision, selection = worker.select_image(
-            cloud,
-            args.kind,
-            "auto" if args.kind == "gpu" else selection["expected"],
-            source,
-            with_tunnel=bool(args.tunnel),
-        )
-        if (
-            not selection
-            or selection["match"] != "exact"
-            or not (image or selection.get("cache_image"))
-        ):
-            raise RuntimeError(
-                "Check the verified environment image or use the native base image."
-            )
+    # Package the frozen checkout while provider placement is evaluated. The
+    # transfer is still fully prepared before admission; a failed package cannot
+    # strand a VM or be confused with a concurrently changed working tree.
+    with ThreadPoolExecutor(max_workers=1) as packaging:
+        packaged = None if args.plan else packaging.submit(worker.package, directory, source)
+        req = worker.size_workspace_disk(cloud, req, source, minimal=bool(upload))
         req = environment_cache_request(req, selection)
-        # Building and testing a cache can outlast the original placement forecast.
         report = placement(cloud, req)
-    req = replace(req, image=image)
-    report["image"] = (
-        selection["image"]
-        if selection and selection["match"] == "build"
-        else image or IMAGES[args.kind]
-    )
-    details = {"boot_disk_gib": req.disk}
-    if req.cache_image:
-        details.update(cache_image=req.cache_image, cache_disk_gib=req.cache_disk_gib)
-    if upload:
-        details["scp"] = str(upload)
-        details["hydrate"] = False
-    if saved:
-        details["restore"] = saved
-    if source:
-        details.update(
-            bucket=source.bucket,
-            code_project=source.name,
-            branch=source.branch,
-            revision=source.revision,
-        )
-        if getattr(source, "dirty", False):
-            details["dirty"] = True
-            if not args.plan:
-                print(
-                    "Local changes excluded · using the selected commit as the base.",
-                    file=sys.stderr,
+        inherited = None
+        if (
+            source
+            and git_access._github_slug(source.origin)
+            and cloud.account == cloud.service_account
+            and not args.plan
+            and report["ranked"]
+        ):
+            inherited = deploy_keys.nested_identity(cloud, source)
+        if source and not args.plan and report["ranked"] and name == buckets.default(cloud):
+            buckets.ensure(cloud, name)
+        label = None
+        if args.tunnel and not args.plan and report["ranked"]:
+            label = worker.prepare_tunnel(cloud, args.tunnel)
+        if (
+            selection
+            and selection["match"] == "build"
+            and report["ranked"]
+            and not args.plan
+        ):
+            region = report["ranked"][0]["region"]
+            with redirect_stdout(sys.stderr):
+                print(selection["reason"], flush=True)
+                project.build(
+                    cloud,
+                    selection["project"],
+                    source.manifests,
+                    source.revision,
+                    region,
+                    with_tunnel=bool(args.tunnel),
+                    nat=req.nat,
+                    verbose=args.verbose,
+                    **({"source": source} if seed.MARKER in source.manifests else {}),
                 )
-    if not selection:
-        if args.image and args.image != "auto":
-            selection = {
-                "match": "explicit",
-                "reason": "Selected with the image argument.",
-            }
-        else:
-            selection = {
-                "match": "default",
-                "reason": "Default GPU image."
-                if args.kind == "gpu"
-                else "No project selected.",
-            }
-    details["image_selection"] = selection
-    if args.model == "SPOT":
-        from dgcloud.leases import NOTICE_SECONDS
+            image, revision, selection = worker.select_image(
+                cloud,
+                args.kind,
+                "auto" if args.kind == "gpu" else selection["expected"],
+                source,
+                with_tunnel=bool(args.tunnel),
+            )
+            if (
+                not selection
+                or selection["match"] != "exact"
+                or not (image or selection.get("cache_image"))
+            ):
+                raise RuntimeError(
+                    "Check the verified environment image or use the native base image."
+                )
+            req = environment_cache_request(req, selection)
+            # Building and testing a cache can outlast the original placement forecast.
+            report = placement(cloud, req)
+        req = replace(req, image=image)
+        report["image"] = (
+            selection["image"]
+            if selection and selection["match"] == "build"
+            else image or IMAGES[args.kind]
+        )
+        details = {"boot_disk_gib": req.disk}
+        if req.cache_image:
+            details.update(cache_image=req.cache_image, cache_disk_gib=req.cache_disk_gib)
+        if upload:
+            details["scp"] = str(upload)
+            details["hydrate"] = False
+        if saved:
+            details["restore"] = saved
+        if source:
+            details.update(
+                bucket=source.bucket,
+                code_project=source.name,
+                branch=source.branch,
+                revision=source.revision,
+            )
+            if getattr(source, "dirty", False):
+                details["dirty"] = True
+                if not args.plan:
+                    print(
+                        "Local changes excluded · using the selected commit as the base.",
+                        file=sys.stderr,
+                    )
+        if not selection:
+            if args.image and args.image != "auto":
+                selection = {
+                    "match": "explicit",
+                    "reason": "Selected with the image argument.",
+                }
+            else:
+                selection = {
+                    "match": "default",
+                    "reason": "Default GPU image."
+                    if args.kind == "gpu"
+                    else "No project selected.",
+                }
+        details["image_selection"] = selection
+        if args.model == "SPOT":
+            from dgcloud.leases import NOTICE_SECONDS
 
-        details["preemption_notice_seconds"] = NOTICE_SECONDS
-    if args.tunnel:
-        report["tunnel"] = "planned"
-    report.update(details)
-    if "pricing_error" in report and not (args.plan and args.json):
-        print(
-            f"{args.kind.upper()} prices unavailable. {report['pricing_error']}",
-            file=sys.stderr,
-        )
-    if args.plan:
-        report = locations.annotate(report, worker=bool(lifecycle.local_name()))
-        if args.json:
-            print(json.dumps(report, indent=2))
-        else:
-            slug = git_access._github_slug(args.project) if args.project else None
-            show_plan(report, github=slug)
-            if upload:
-                print(
-                    f"Upload {upload} → ~/projects/{source.name}/ · skip VIPER hydration and project inputs"
-                )
-        if not report["ranked"]:
-            raise SystemExit(1)
-        return
-    if any(x["source"].startswith("Flex advice") for x in report["ranked"]):
-        print(
-            "Flex forecasts unavailable for some regions. Using the Flex scheduler for those zones.",
-            file=sys.stderr,
-        )
-    if source:
-        report["repository_id"] = restore.repository_id(
-            source.origin, source.name, source.branch
-        )
-    if not source:
-        details["bucket"] = buckets.default(cloud)
-        buckets.ensure(cloud, details["bucket"])
-    if label:
-        report["tunnel_label"] = label
-    if inherited:
-        report["save_key"] = inherited.fingerprint
-    archive = worker.package(directory, source)
+            details["preemption_notice_seconds"] = NOTICE_SECONDS
+        if args.tunnel:
+            report["tunnel"] = "planned"
+        report.update(details)
+        if "pricing_error" in report and not (args.plan and args.json):
+            print(
+                f"{args.kind.upper()} prices unavailable. {report['pricing_error']}",
+                file=sys.stderr,
+            )
+        if args.plan:
+            report = locations.annotate(report, worker=bool(lifecycle.local_name()))
+            if args.json:
+                print(json.dumps(report, indent=2))
+            else:
+                slug = git_access._github_slug(args.project) if args.project else None
+                show_plan(report, github=slug)
+                if upload:
+                    print(
+                        f"Upload {upload} → ~/projects/{source.name}/ · skip VIPER hydration and project inputs"
+                    )
+            if not report["ranked"]:
+                raise SystemExit(1)
+            return
+        if any(x["source"].startswith("Flex advice") for x in report["ranked"]):
+            print(
+                "Flex forecasts unavailable for some regions. Using the Flex scheduler for those zones.",
+                file=sys.stderr,
+            )
+        if source:
+            report["repository_id"] = restore.repository_id(
+                source.origin, source.name, source.branch
+            )
+        if not source:
+            details["bucket"] = buckets.default(cloud)
+            buckets.ensure(cloud, details["bucket"])
+        if label:
+            report["tunnel_label"] = label
+        if inherited:
+            report["save_key"] = inherited.fingerprint
+        archive = packaged.result()
     match = selection["match"]
     if match not in ("exact", "compatible"):
         match = "fallback"
@@ -1332,23 +1339,36 @@ def launch(args, cloud, directory):
         host = lifecycle.connection(cloud, lease)
         if inherited:
             deploy_keys.inherit(host, lease, inherited)
-        elif source and git_access._github_slug(source.origin):
+
+        def authorize_checkout():
             deploy_keys.reap(cloud, lease)
             deploy_keys.provision(host, lease, source.origin)
-        messages = worker.install(
-            host,
-            archive,
-            source,
-            cloud=cloud,
-            seed=bool(req.cache_image)
-            or args.kind == "cpu"
-            and bool(revision or image and "/projects/" + cloud.project + "/" in image),
-            match=match,
-            verbose=args.verbose,
-            tunnel=args.tunnel,
-            bare_bucket=details["bucket"] if not source else None,
-            **({"minimal": True} if upload else {}),
-        )
+
+        # GitHub grants affect saves, not the streamed source checkout or locked
+        # environment. Run independent setup concurrently but join both before
+        # publishing the launch receipt. The lease rollback owns both failures.
+        with ThreadPoolExecutor(max_workers=1) as access:
+            grant = (
+                access.submit(authorize_checkout)
+                if not inherited and source and git_access._github_slug(source.origin)
+                else None
+            )
+            messages = worker.install(
+                host,
+                archive,
+                source,
+                cloud=cloud,
+                seed=bool(req.cache_image)
+                or args.kind == "cpu"
+                and bool(revision or image and "/projects/" + cloud.project + "/" in image),
+                match=match,
+                verbose=args.verbose,
+                tunnel=args.tunnel,
+                bare_bucket=details["bucket"] if not source else None,
+                **({"minimal": True} if upload else {}),
+            )
+            if grant:
+                grant.result()
         if args.tunnel:
             details["tunnel"] = "ready"
         if messages:

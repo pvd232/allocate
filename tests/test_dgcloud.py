@@ -126,6 +126,47 @@ class DgcloudTests(unittest.TestCase):
                     runpy.run_path(str(cli), run_name="__main__")
                 self.assertEqual(exit_code.exception.code, 2)
 
+    def test_gpu_machine_inventory_batches_and_rejects_partial_data(self):
+        cloud = Mock()
+        machine = {
+            "name": "g2-standard-4", "zone": "asia-east1-a",
+            "accelerators": [{"guestAcceleratorType": "nvidia-l4", "guestAcceleratorCount": 1}],
+        }
+        cloud.call.side_effect = [
+            {"items": {"zones/asia-east1-a": {"machineTypes": [machine]}}, "nextPageToken": "next"},
+            {"items": {"zones/asia-east1-b": {"machineTypes": [dict(machine, zone="asia-east1-b")]}}},
+        ]
+        self.assertEqual(ca.offered_gpu_zones(cloud, GPU), {"asia-east1-a", "asia-east1-b"})
+        self.assertIn("pageToken=next", cloud.call.call_args.args[0])
+        cloud.call.side_effect = None
+        for page in (
+            {"unreachables": ["zones/asia-east1-a"], "items": {}},
+            {"items": {"zones/asia-east1-a": {"warning": {"code": "UNREACHABLE"}}}},
+            {"items": {"zones/asia-east1-b": {"machineTypes": [machine]}}},
+        ):
+            cloud.call.return_value = page
+            self.assertIsNone(ca.offered_gpu_zones(cloud, GPU))
+        cloud.call.side_effect = ApiError(403, "list permission unavailable")
+        self.assertIsNone(ca.offered_gpu_zones(cloud, GPU))
+
+    def test_batched_offer_does_not_replace_regional_quota_or_advisor(self):
+        cloud = Mock()
+        cloud.call.return_value = {
+            "status": "UP", "zones": ["zones/asia-east1-a", "zones/asia-east1-b"],
+            "quotas": [
+                {"metric": key, "limit": 1000, "usage": 0}
+                for key in ("CPUS", "NVIDIA_L4_GPUS", "SSD_TOTAL_GB")
+            ],
+        }
+        with (
+            patch.object(ca, "egress", return_value=GATEWAY),
+            patch.object(ca, "forecast", return_value=([("asia-east1-a", .9, 3600)], "test")) as forecast,
+        ):
+            result = ca.regional(cloud, GPU, "asia-east1", {}, {"asia-east1-a"})
+        self.assertEqual([row["zone"] for row in result], ["asia-east1-a"])
+        cloud.call.assert_called_once_with("/regions/asia-east1")
+        forecast.assert_called_once_with(cloud, GPU, "asia-east1", ["asia-east1-a"])
+
     def test_spot_floor(self):
         rows = [
             shard(),

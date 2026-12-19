@@ -636,6 +636,11 @@ def install(
         f"DGCLOUD_SCP={int(minimal)} DGCLOUD_VERBOSE={int(verbose)} "
         + ("DGCLOUD_REQUIRE_OFFLINE=1 " if exact_seed else "")
         + ("DGCLOUD_CACHE_DISK=1 " if vm.get("cache_image") else "")
+        + (
+            "DGCLOUD_TUNNEL_RESOURCE=" + shlex.quote(tunnel)
+            + " DGCLOUD_TUNNEL_INSTANCE=" + shlex.quote(str(vm["id"])) + " "
+            if tunnel else ""
+        )
         + "bash dgcloud/scripts/worker.sh "
         + shlex.join(args)
     )
@@ -648,8 +653,6 @@ def install(
             " && /usr/bin/python3 -IB dgcloud/preempt.py --check-bucket "
             + shlex.quote(bucket)
         )
-    if tunnel:
-        command += " && " + shlex.join(tunnel_argv(tunnel, vm["id"]))
     manifest = source.manifests.get("pyproject.toml") if source else None
     options = (
         tomllib.loads(manifest.decode()).get("tool", {}).get("dgcloud", {})

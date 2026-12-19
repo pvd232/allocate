@@ -240,6 +240,23 @@ def python_check(work, root, mode, target):
 def image_check(mode, target=SEED):
     work = Path(__file__).resolve().parent
     expected = json.loads((work / MARKER).read_bytes())
+    if mode == "seed":
+        packages = [p for p in ("git", "zstd") if not shutil.which(p)]
+        if not shutil.which("cc") or not shutil.which("make"):
+            packages.append("build-essential")
+        if packages:
+            run(
+                [
+                    "sudo",
+                    "-n",
+                    "apt-get",
+                    "-qq",
+                    "install",
+                    "-y",
+                    "--no-install-recommends",
+                    *packages,
+                ]
+            )
     root = clone_inputs(work, expected)
     python_check(work, root, mode, target)
     if mode == "seed":
@@ -253,8 +270,6 @@ def image_check(mode, target=SEED):
                 r"leanprover/lean4:v\d+\.\d+\.\d+", next(iter(pins))
             ):
                 raise ValueError("Expected matching pinned Lean toolchains")
-            if not shutil.which("zstd"):
-                run(["sudo", "-n", "apt-get", "-qq", "install", "-y", "zstd"])
             run(["bash", work / "install_lean.sh", next(iter(pins))])
             lake(root, expected)
             move_seed(Path.home() / ".elan", target / "elan")

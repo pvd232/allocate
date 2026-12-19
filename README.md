@@ -346,7 +346,7 @@ The worker checks the active branch when the service starts, every five minutes 
 | `dgcloud save --hush` | Turn those messages off while saves continue |
 | `dgcloud restore --all` | List recovery history across branches in the active bucket |
 
-The settings return immediately and persist on that worker. From the launch computer, add a target such as `dgcloud save cpu --watch` to select specific running workers. Spot reclamation triggers an emergency check and always attempts to broadcast its result. Managed buckets expire recovery archives after 30 days. Stashes and other branches require separate backups.
+The settings return immediately and persist on that worker. From the launch computer, add a target such as `dgcloud save cpu --watch` to select specific running workers. Spot reclamation triggers an emergency check and always attempts to broadcast its result. Managed buckets expire recovery archives after 30 days. Local stashes, linked worktrees and unmerged branch or tag tips absent from the original GitHub repository require separate backups. Independent refs already verified at their exact GitHub tips do not block saving.
 
 Recovery keeps unpublished commits on the launch branch, staged and unstaged edits, eligible untracked source files and VIPER pointers. Restoring the original launch revision preserves the saved index and untracked files. Starting at the verified GitHub commit keeps those files committed. A skipped file leaves the rest of the save intact. Check `dgcloud save --plan` on the worker for counts. A partial save prevents automatic deletion by `dgcloud release`. Lease expiry still deletes the VM.
 

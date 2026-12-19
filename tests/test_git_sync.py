@@ -112,6 +112,36 @@ class GitSyncTests(WorkerCase):
         self.assertEqual(git(self.remote, "rev-parse", "main"), self.revision)
         self.assertTrue(self.archive.exists())
 
+    def test_saved_unmerged_branch_does_not_block_current_save(self):
+        git(self.repo, "switch", "-qc", "data-stack-v2")
+        (self.repo / "file").write_text("independent work")
+        git(self.repo, "commit", "-qam", "independent branch")
+        side = git(self.repo, "rev-parse", "HEAD")
+        git(self.repo, "push", "-q", self.remote, "data-stack-v2")
+        git(self.repo, "switch", "-q", "main")
+        self.assertTrue(recovery.has_other_work(self.repo))
+        (self.repo / "file").write_text("current branch")
+        self.assertIn("GitHub main", preempt.save_here())
+        self.assertEqual(git(self.remote, "rev-parse", "data-stack-v2"), side)
+        self.assertEqual(git(self.repo, "rev-parse", "data-stack-v2"), side)
+        self.assertEqual(git(self.remote, "show", "main:file"), "current branch")
+
+        # A stale remote-tracking ref cannot prove current cloud residency.
+        git(self.repo, "update-ref", "refs/remotes/origin/data-stack-v2", side)
+        git(self.remote, "update-ref", "-d", "refs/heads/data-stack-v2")
+        with self.assertRaisesRegex(ValueError, "data-stack-v2"):
+            preempt.save_here()
+
+    def test_local_ahead_branch_cannot_be_mistaken_for_saved_work(self):
+        git(self.repo, "switch", "-qc", "topic")
+        git(self.repo, "commit", "--allow-empty", "-qm", "published")
+        git(self.repo, "push", "-q", self.remote, "topic")
+        git(self.repo, "commit", "--allow-empty", "-qm", "local only")
+        git(self.repo, "switch", "-q", "main")
+        with self.assertRaisesRegex(ValueError, "refs/heads/topic"):
+            preempt.save_here()
+        self.assertFalse(self.archive.exists())
+
     def test_push_verified_before_release_and_branch_switch(self):
         git(self.repo, "switch", "-qc", "work/new")
         (self.repo / "new.py").write_text("x=3")

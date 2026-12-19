@@ -333,12 +333,36 @@ def backup(
 
 
 def recovery_inputs(repo):
-    """Guard against changes while saving, including edits to an existing file."""
-    if recovery.has_other_work(repo):
+    """Guard against concurrent changes and genuinely unsaved separate Git work."""
+    linked, stashed, refs = recovery.other_work(repo)
+    if linked:
         raise ValueError(
-            "Save covers the launch branch only. Preserve any stashes and merge "
-            "or export work on other branches before release."
+            "Separate worktrees may contain unsaved files. Save their work before release."
         )
+    if stashed:
+        raise ValueError(
+            "Local stashes may contain unsaved work. Preserve them before release."
+        )
+    if refs:
+        # An unmerged branch is not lost if the original GitHub repository
+        # already holds its exact tip. Never trust stale origin tracking refs.
+        verified = {}
+        if (
+            git_sync.github_origin(repo)
+            and (launch_root() / "launch-project").read_text().strip()
+        ):
+            repository, _ = metadata("instance/attributes/allocate-repository")
+            branch = (launch_root() / "launch-branch").read_text().strip()
+            verified = git_sync.verified_refs(repo, repository, branch)
+        missing = [ref for ref, oid in refs.items() if verified.get(ref) != oid]
+        if missing:
+            names = ", ".join(missing[:5])
+            if len(missing) > 5:
+                names += f" and {len(missing) - 5} more"
+            raise ValueError(
+                f"Unsaved work on other branches or tags: {names}. "
+                "Push or preserve those exact refs before release."
+            )
     pointers = recovery.pointers(repo)
     operations = {
         str(path.relative_to(repo))

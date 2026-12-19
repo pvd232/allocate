@@ -101,23 +101,33 @@ def checkpoint_target(repo, launch_branch, revision):
     return branch, origin, revision
 
 
-def has_other_work(repo):
-    """Other worktrees and unmerged branches cannot travel in a branch snapshot."""
+def other_work(repo):
+    """Locate separate worktrees, stashes and branch/tag tips outside HEAD."""
     trees = _git(repo, "worktree", "list", "--porcelain").splitlines()
-    if sum(line.startswith(b"worktree ") for line in trees) > 1:
-        return True
-    return bool(
+    linked = sum(line.startswith(b"worktree ") for line in trees) > 1
+    stashed = bool(_git(repo, "for-each-ref", "--format=%(refname)", "refs/stash"))
+    refs = {}
+    for line in (
         _git(
             repo,
             "for-each-ref",
-            "--count=1",
-            "--format=%(objectname)",
+            "--format=%(objectname)%09%(refname)",
             "--no-merged=HEAD",
             "refs/heads",
             "refs/tags",
-            "refs/stash",
         )
-    )
+        .decode()
+        .splitlines()
+    ):
+        oid, ref = line.split("\t", 1)
+        refs[ref] = oid
+    return linked, stashed, refs
+
+
+def has_other_work(repo):
+    """Detect local work outside the current branch snapshot."""
+    linked, stashed, refs = other_work(repo)
+    return linked or stashed or bool(refs)
 
 
 def untracked(repo):

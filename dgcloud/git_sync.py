@@ -69,6 +69,26 @@ def _transport(repo, slug, *args):
         return _git(repo, *options, *args[:-1], url, args[-1], env=env)
 
 
+def verified_refs(repo, repository, launch_branch):
+    """Read live ref tips from the original GitHub repository, without fetching."""
+    sync = Sync()
+    sync.target(repo, repository, launch_branch)
+    if not sync.slug:
+        return {}
+    refs = {}
+    for line in (
+        _transport(repo, sync.slug, "ls-remote", "--refs", "refs/*")
+        .decode()
+        .splitlines()
+    ):
+        oid, ref = line.split("\t", 1)
+        if not recovery.OID.fullmatch(oid) or ref in refs:
+            raise ValueError("Unexpected GitHub ref advertisement")
+        if ref.startswith(("refs/heads/", "refs/tags/")):
+            refs[ref] = oid
+    return refs
+
+
 def publish(repo, slug, branch, commit):
     """Push one immutable object without force, then verify the exact remote tip."""
     ref = "refs/heads/" + branch

@@ -352,6 +352,23 @@ def show(state, name):
 
 
 def run(kind, action, name=None, project=None, *, email=None, override=None):
+    from . import lifecycle, metadata
+
+    if lifecycle.local_name():
+        if override or action not in ("list", "current"):
+            raise config.ContextError(
+                "This worker uses its attached Google service account and project. "
+                "Manage sign-ins from the launch computer."
+            )
+        project_id = metadata.read("project/project-id")[0]
+        principal = metadata.read("instance/service-accounts/default/email")[0]
+        config._validate("project", project_id, config._PROJECT)
+        config._validate("account", principal, config._RULES["account"])
+        if kind == "project":
+            print(project_id)
+        else:
+            print("* worker", principal, project_id)
+        return
     if action in ("list", "current"):
         state = choices(override)
         if kind == "project":

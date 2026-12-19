@@ -697,6 +697,7 @@ def _parse_command(argv):
         action="store_true",
         help="Allow mutual shell access for current and future matching workers in this account, project and checkout",
     )
+    p.add_argument("--peer", help="Pair with a specific running opposite-role VM")
     for action, help_text in (
         ("stop", "Stop a VM and keep its disks and remaining runtime"),
         ("start", "Restart a stopped VM and restore its connections"),
@@ -1062,14 +1063,17 @@ def _run_configured(cli, args, settings, repo, launching):
         return transfer.existing(cloud, args.source, args.destination, args.plan)
     if args.kind == "ssh":
         if lifecycle.local_name():
-            if args.pair_shell:
-                raise ValueError("Enable shell pairing from the launch computer")
+            if args.pair_shell or args.peer:
+                raise ValueError("Configure pairing from the launch computer")
             return peers.login(cloud, args.target, args.name)
-        if args.pair_shell:
+        if args.pair_shell or args.peer:
             vm = lifecycle.select(cloud, args.target, args.name)
             if not vm:
                 raise ValueError("No matching worker")
-            return peers.pair(cloud, vm["name"], enable_shell=True)
+            return peers.pair(
+                cloud, vm["name"], enable_shell=args.pair_shell,
+                **({"peer_name": args.peer} if args.peer else {}),
+            )
         return lifecycle.refresh(cloud, args.target, args.name)
     if args.kind == "renew":
         return lifecycle.update_runtime(

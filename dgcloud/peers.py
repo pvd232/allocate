@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from pathlib import Path
 
 BASE = Path.home() / ".ssh/dgcloud-peers"
@@ -190,13 +191,17 @@ def login(cloud, short, name):
     return result
 
 
-def pair(cloud, name, *, enable_shell=False):
+def pair(cloud, name, *, enable_shell=False, peer_name=None):
     from . import accounts, lifecycle, ssh_config, transfer
     from .ownership import owner_id
 
     rows = [v for v in lifecycle.inventory(cloud) if v["status"] == "RUNNING"]
     targets = [v for v in rows if v["name"] == name]
     others = [v for v in rows if ssh_config.role(v["name"]) != ssh_config.role(name)]
+    if peer_name is not None:
+        others = [v for v in others if v["name"] == peer_name]
+        if len(others) != 1:
+            raise ValueError("Choose a running opposite-role peer by full VM name")
     local = lifecycle.local_name()
     if local:
         # Bind a nested launch to its actual parent even if another CPU is running.
@@ -257,7 +262,8 @@ def pair(cloud, name, *, enable_shell=False):
             return json.loads(result.stdout)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
-        keys = list(pool.map(invoke, machines))
+        queries = [pool.submit(copy_context().run, invoke, vm) for vm in machines]
+        keys = [query.result() for query in queries]
         repo = keys[0]["repo"]
         if not re.fullmatch("[0-9a-f]{64}", repo):
             raise ValueError("Invalid repository identity")
@@ -276,7 +282,11 @@ def pair(cloud, name, *, enable_shell=False):
                     raise ValueError("Invalid public key")
             if not shell:
                 key.pop("shell")
-        list(pool.map(invoke, machines, keys[::-1]))
+        for future in [
+            pool.submit(copy_context().run, invoke, vm, key)
+            for vm, key in zip(machines, keys[::-1])
+        ]:
+            future.result()
         if enable_shell:
             remember(owner, repo)
     if shell:

@@ -51,6 +51,30 @@ class Accounts(unittest.TestCase):
         self.denied = False
         self.logins = 0
 
+    def test_worker_account_and_project_are_attached_identity(self):
+        with (
+            patch("dgcloud.lifecycle.local_name", return_value="dgcloud-cpu-1-2"),
+            patch("dgcloud.metadata.read", side_effect=lambda path: (
+                "my-project" if path.startswith("project/") else
+                "allocate-worker@my-project.iam.gserviceaccount.com", None
+            )),
+            redirect_stdout(io.StringIO()) as output,
+        ):
+            accounts.run("account", "current")
+            accounts.run("project", "current")
+            accounts.run("account", "list")
+            accounts.run("project", "list")
+            self.assertIn("* worker allocate-worker@my-project.iam.gserviceaccount.com my-project",
+                          output.getvalue())
+            self.assertEqual(output.getvalue().splitlines()[1], "my-project")
+            for kind, action in (("account", "add"), ("account", "switch"),
+                                 ("account", "remove"), ("project", "switch")):
+                with self.assertRaisesRegex(config.ContextError, "attached Google service account"):
+                    accounts.run(kind, action, "other")
+            with self.assertRaisesRegex(config.ContextError, "attached Google service account"):
+                accounts.run("account", "current", override="other")
+            self.assertFalse(accounts.root().exists())
+
     def provider(self, argv, *, env, **kwargs):
         self.assertEqual(argv[0], "gcloud")
         self.assertNotIn("CLOUDSDK_ACTIVE_CONFIG_NAME", env)

@@ -470,9 +470,10 @@ class ExampleInvocations(unittest.TestCase):
                 self.cloud, words[1], words[2], "--plan" in words
             )
         elif command == "ssh":
-            if "--pair-shell" in words:
+            if "--pair-shell" in words or "--peer" in words:
                 self.effects["peers.pair"].assert_called_once_with(
-                    self.cloud, VALUES["VM_NAME"], enable_shell=True
+                    self.cloud, VALUES["VM_NAME"], enable_shell="--pair-shell" in words,
+                    **({"peer_name": words[words.index("--peer") + 1]} if "--peer" in words else {}),
                 )
                 self.effects["lifecycle.refresh"].assert_not_called()
             else:

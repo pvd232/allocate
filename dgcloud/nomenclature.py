@@ -23,6 +23,7 @@ OPTION_METAVARS = {
     "--machine": "MACHINE",
     "--nat": "NAT_MODE",
     "--project": "PROJECT",
+    "--peer": VM_NAME,
     "--region": "REGION",
     "--restore": SAVE_ID,
     "--tunnel": "SECRET_NAME",

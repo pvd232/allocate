@@ -159,6 +159,8 @@ EXAMPLES = {
     ],
     "ssh": [
         ("ssh gpu --pair-shell", "Grant mutual shell access to matching workers"),
+        ("ssh gpu --peer allocate-cpu-1700000000-42",
+         "Pair with a specific CPU for transfers"),
         ("ssh gpu", "Refresh the GPU shortcut"),
         ("ssh cpu", "Repair this computer’s CPU shortcut"),
         (f"ssh gpu {nomenclature.VM_NAME}", "Choose one GPU from dgcloud status"),

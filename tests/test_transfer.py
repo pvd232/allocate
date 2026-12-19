@@ -151,6 +151,56 @@ class Transfers(unittest.TestCase):
             run.assert_called_once()
             sleep.assert_not_called()
 
+    def test_pairing_preserves_temporary_account_in_parallel_queries(self):
+        from dgcloud import accounts, config, peers
+        import json
+        import os
+
+        rows = [
+            {"name": f"dgcloud-{kind}-1-2", "id": str(i + 1), "status": "RUNNING",
+             "networkInterfaces": [{"networkIP": f"10.0.0.{i + 1}"}]}
+            for i, kind in enumerate(("cpu", "gpu"))
+        ]
+        settings = config.Settings(
+            label="work", account="worker@example.org", project="test-project"
+        )
+        cloud = SimpleNamespace(project=settings.project, account=settings.account)
+        routes = []
+
+        def route(cloud, vm):
+            routes.append(accounts.sdk_prefix())
+            return accounts.ssh_name(vm["name"].split("-")[1]), "Host dummy"
+
+        def invoke(*args, **kwargs):
+            return SimpleNamespace(stdout=json.dumps({
+                "repo": "a" * 64,
+                "public": "ssh-ed25519 AAAA",
+                "shell": "ssh-ed25519 AAAA",
+                "host": "ssh-ed25519 AAAA",
+            }))
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(Path, "home", return_value=Path(tmp)),
+            patch.dict(os.environ, {}, clear=True),
+            patch("dgcloud.lifecycle.inventory", return_value=rows + [
+                dict(rows[0], name="dgcloud-cpu-3-4", id="3")
+            ]),
+            patch("dgcloud.lifecycle.local_name", return_value=None),
+            patch("dgcloud.ownership.owner_id", return_value="a" * 32),
+            patch("dgcloud.transfer.route_for", side_effect=route),
+            patch("dgcloud.peers.subprocess.run", side_effect=invoke),
+            accounts.credentials(settings, temporary=True),
+        ):
+            with self.assertRaisesRegex(ValueError, "Expected one running peer"):
+                peers.pair(cloud, rows[1]["name"], enable_shell=True)
+            with self.assertRaisesRegex(ValueError, "opposite-role peer"):
+                peers.pair(cloud, rows[1]["name"], peer_name=rows[1]["name"])
+            self.assertEqual(routes, [])
+            peers.pair(cloud, rows[1]["name"], peer_name=rows[0]["name"])
+            self.assertEqual(len(routes), 4)
+            self.assertTrue(all("CLOUDSDK_ACTIVE_CONFIG_NAME=work" in r for r in routes))
+
     def test_shell_uses_paired_worker_only(self):
         from dgcloud import peers
 

@@ -41,6 +41,7 @@ from dgcloud import (
     project,
     receipt,
     restore,
+    seed,
     transfer,
     worker,
 )
@@ -1184,6 +1185,7 @@ def launch(args, cloud, directory):
                 with_tunnel=bool(args.tunnel),
                 nat=req.nat,
                 verbose=args.verbose,
+                **({"source": source} if seed.MARKER in source.manifests else {}),
             )
         image, revision, selection = worker.select_image(
             cloud,

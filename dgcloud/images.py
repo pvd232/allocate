@@ -4,7 +4,7 @@ import json
 import tempfile
 from pathlib import Path
 
-from . import project, worker
+from . import project, seed, worker
 from .cloud import error_message
 
 
@@ -85,7 +85,10 @@ def removals(images, name=None):
 def _from_checkout(cloud, args):
     with tempfile.TemporaryDirectory() as directory:
         source = worker.prepare(
-            args.project, args.branch, Path(directory), bundle=False
+            args.project,
+            args.branch,
+            Path(directory),
+            bundle=False,
         )
         if args.action in ("build", "update"):
             slug = project.project_slug(source.manifests)
@@ -98,6 +101,7 @@ def _from_checkout(cloud, args):
                 region,
                 preview=args.plan,
                 with_tunnel=args.with_tunnel,
+                **({"source": source} if seed.MARKER in source.manifests else {}),
             )
         _, _, result = worker.select_image(
             cloud, "cpu", "auto", source, with_tunnel=args.with_tunnel

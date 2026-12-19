@@ -1,6 +1,7 @@
 """Pin Git inputs locally, choose an image and reconstruct the checkout over IAP."""
 
 import hashlib
+import json
 import re
 import shlex
 import shutil
@@ -10,10 +11,11 @@ import tomllib
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from . import config, progress, project
+from . import config, progress, project, seed
 from .cloud import instances
 from .environment import viper_bucket, viper_settings, workspace_disk_gib
 from .leases import IMAGES, matches_resource
+from .seed import MARKER as PROJECT_SEED_MARKER
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT = {"cpu": "ubuntu", "gpu": "cuda"}
@@ -176,6 +178,8 @@ def prepare(value, branch, directory, *, bundle=True):
     manifests = {
         key: git("show", f"{ref}:{key}") for key in project.MANIFESTS if key in paths
     }
+    if build_identity := seed.identity(repo, revision, name, manifests):
+        manifests[seed.MARKER] = json.dumps(build_identity, sort_keys=True).encode()
     if bundle:
         git("bundle", "create", "--quiet", str(archive.resolve()), ref)
     identity = path if local else repo
@@ -194,6 +198,34 @@ def prepare(value, branch, directory, *, bundle=True):
         user_name=_config(identity, "user.name"),
         user_email=_config(identity, "user.email"),
     )
+
+
+def ensure_source_bundle(source):
+    """Create a private bundle from the already frozen bare checkout for image builds."""
+    if not source.bundle.is_file():
+        repo = source.bundle.parent / "source"
+        ref = "refs/heads/" + source.branch
+        if (
+            subprocess.check_output(
+                ["git", "-C", repo, "rev-parse", ref], text=True
+            ).strip()
+            != source.revision
+        ):
+            raise ValueError("Image build source revision changed")
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                repo,
+                "bundle",
+                "create",
+                "--quiet",
+                source.bundle.resolve(),
+                ref,
+            ],
+            check=True,
+        )
+    return source.bundle
 
 
 def size_workspace_disk(cloud, req, source, *, minimal=False):
@@ -369,14 +401,19 @@ def select_image(cloud, kind, choice, source=None, *, with_tunnel=False):
             }
         if (
             choice == "auto"
-            and details["match"] == "fallback"
             and details.get("expected")
             and source.recovery is None
-            and not adjacent_viper(source)
+            and (
+                seed.MARKER in source.manifests
+                and details["match"] != "exact"
+                or details["match"] == "fallback"
+                and not adjacent_viper(source)
+            )
         ):
             details = dict(
                 details,
                 image=details["expected"],
+                link=None,
                 match="build",
                 reason="Build a CPU image on two temporary VMs (builder and verifier), then launch the worker. VM, disk and image charges apply. Use --image ubuntu to skip the build.",
             )
@@ -435,6 +472,7 @@ _MODULES = (
     "receipt",
     "recovery",
     "restore",
+    "seed",
     "ssh_config",
     "peers",
     "transfer",
@@ -450,6 +488,7 @@ def tools():
         *project.RECIPE,
         *project.TUNNEL_RECIPE,
         "install_lean.sh",
+        "project_seed.sh",
         "sync_environment.sh",
         "worker.sh",
     )
@@ -558,11 +597,16 @@ def install(
             args.extend(sibling)
     elif bare_bucket:
         args += ["", bare_bucket]
+    exact_seed = bool(
+        source and match == "exact" and PROJECT_SEED_MARKER in source.manifests
+    )
     command = (
         f'set -eu; test "$(hostname -s)" = {shlex.quote(vm["name"])}; '
         'umask 077; mkdir -p "$HOME/tools"; mkdir "$HOME/tools/dgcloud"; '
         'cd "$HOME/tools/dgcloud"; tar -xf -; '
-        f"DGCLOUD_SCP={int(minimal)} DGCLOUD_VERBOSE={int(verbose)} bash dgcloud/scripts/worker.sh "
+        f"DGCLOUD_SCP={int(minimal)} DGCLOUD_VERBOSE={int(verbose)} "
+        + ("DGCLOUD_REQUIRE_OFFLINE=1 " if exact_seed else "")
+        + "bash dgcloud/scripts/worker.sh "
         + shlex.join(args)
     )
     progress.stage(

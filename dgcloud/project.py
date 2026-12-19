@@ -15,7 +15,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlencode
 
-from . import image_recipe, metadata, progress
+from . import image_recipe, metadata, progress, seed
 from .capacity_advisor import Request, plan
 from .cloud import ApiError, error_message
 from .environment import valid_bucket_name
@@ -180,7 +180,7 @@ def payload(files):
 
 
 @contextmanager
-def machine(cloud, region, *, base=None, image=None, nat=None):
+def machine(cloud, region, *, base=None, image=None, nat=None, machine_type=None):
     """Release each temporary builder or verifier even if SSH or setup fails."""
     req = Request(
         "cpu",
@@ -191,6 +191,7 @@ def machine(cloud, region, *, base=None, image=None, nat=None):
         build_source=base,
         test_image=image is not None,
         nat=nat or cloud.settings.nat,
+        machine_type=machine_type,
     )
     role = "image builder" if base else "image verifier"
     vm = admit(cloud, req, plan(cloud, req))
@@ -266,7 +267,16 @@ def recipe_inputs():
     return pin, inputs
 
 
-def bootstrap(files):
+def project_recipe():
+    """Trust only the source-bound extension bundled with this runtime."""
+    return {
+        "seed.py": Path(seed.__file__).read_bytes(),
+        "project_seed.sh": (SCRIPTS / "project_seed.sh").read_bytes(),
+        "install_lean.sh": (SCRIPTS / "install_lean.sh").read_bytes(),
+    }
+
+
+def bootstrap(files, archives=None):
     """Send only private manifests and the verifier through IAP."""
     pin, inputs = recipe_inputs()
     tunnel = "check_python.sh" in files
@@ -275,6 +285,9 @@ def bootstrap(files):
     expected = {key: inputs[key] for key in RECIPE}
     if tunnel:
         expected = tunnel_files(expected)
+    if seed.MARKER in files:
+        private[seed.MARKER] = files[seed.MARKER]
+        expected.update(project_recipe())
     if files != {**private, **expected}:
         raise ValueError("Image recipe changed after planning")
     private["image_recipe.py"] = Path(image_recipe.__file__).read_bytes()
@@ -283,17 +296,27 @@ def bootstrap(files):
         setup += (
             "mv check_image.sh check_python.sh; mv check_tunnel.sh check_image.sh; "
         )
+    if seed.MARKER in files:
+        required = {"source.bundle", "build-source.json"}
+        if json.loads(files[seed.MARKER])["viper_revision"]:
+            required.add("viper.bundle")
+        if not archives or set(archives) != required:
+            raise ValueError("Missing private image build sources")
+        private.update(project_recipe(), **archives)
+        setup += (
+            "mv check_image.sh base_check_image.sh; mv project_seed.sh check_image.sh; "
+        )
     return payload(private), setup
 
 
-def run_remote(host, files, script, *, verbose=False):
+def run_remote(host, files, script, *, verbose=False, archives=None):
     """Stream the declared payload to a dedicated image worker over IAP."""
     progress.stage(
         "Preparing Ubuntu, Python and locked dependencies"
         if script == "build_image.sh"
         else "Checking dependencies offline on a fresh boot"
     )
-    archive_data, setup = bootstrap(files)
+    archive_data, setup = bootstrap(files, archives)
     vm, ssh, flags = host
     command = (
         f'set -eu; test "$(hostname -s)" = {vm["name"]}; '
@@ -328,11 +351,14 @@ def operation(cloud, url, body):
         raise RuntimeError(error_message(result["error"]))
 
 
-def create(cloud, region, base, files, name, family, *, nat=None, verbose=False):
+def create(
+    cloud, region, base, files, name, family, *, nat=None, verbose=False, archives=None
+):
     """Publish the verified source disk as an image pending a fresh boot check."""
-    with machine(cloud, region, base=base["selfLink"], nat=nat) as host:
+    builder = {"machine_type": "e2-standard-8"} if archives else {}
+    with machine(cloud, region, base=base["selfLink"], nat=nat, **builder) as host:
         vm = host[0]
-        run_remote(host, files, "build_image.sh", verbose=verbose)
+        run_remote(host, files, "build_image.sh", verbose=verbose, archives=archives)
         disk = cloud.call(f"/zones/{vm['zone']}/disks/{vm['name']}-target")
         if (
             disk["id"] != vm["target_id"]
@@ -424,6 +450,9 @@ def image_spec(cloud, slug, manifests, *, with_tunnel=False):
         raise ValueError(f"Missing committed image input {error.args[0]}") from None
     _, inputs = recipe_inputs()
     files.update({path: inputs[path] for path in RECIPE})
+    if seed.MARKER in manifests:
+        files[seed.MARKER] = manifests[seed.MARKER]
+        files.update(project_recipe())
     if with_tunnel:
         files = tunnel_files(files)
     base = cloud.call("https://compute.googleapis.com/compute/v1/" + IMAGES["cpu"])
@@ -677,6 +706,7 @@ def build(
     with_tunnel=False,
     nat=None,
     verbose=False,
+    source=None,
 ):
     """Create or reuse a CPU image and mark it verified after a clean offline boot."""
     progress.stage("Checking for a matching CPU image")
@@ -684,11 +714,44 @@ def build(
     family = _family(slug)
     path = "/global/images/" + name
     image = cloud.call(path, missing=True)
+    archives = None
+    if (
+        seed.MARKER in files
+        and not preview
+        and (image is None or image.get("labels", {}).get("verified") != "yes")
+    ):
+        from . import worker
+
+        if source is None:
+            raise ValueError(
+                "Project image build requires the selected committed source"
+            )
+        archives = {
+            "source.bundle": worker.ensure_source_bundle(source).read_bytes(),
+            "build-source.json": json.dumps(
+                {"branch": source.branch, "revision": source.revision}
+            ).encode(),
+        }
+        if sibling := worker.adjacent_viper(source):
+            with tempfile.TemporaryDirectory() as tmp:
+                archives["viper.bundle"] = worker.bundle_viper(
+                    Path(tmp), *sibling
+                ).read_bytes()
     if image is None:
         if preview:
             print(f"Build and verify {name}")
             return
-        create(cloud, region, base, files, name, family, nat=nat, verbose=verbose)
+        create(
+            cloud,
+            region,
+            base,
+            files,
+            name,
+            family,
+            nat=nat,
+            verbose=verbose,
+            archives=archives,
+        )
         image = cloud.call(path)
     if not matches(image, family) or image.get("name") != name:
         raise RuntimeError(f"Unexpected image {name}")
@@ -708,7 +771,9 @@ def build(
         return
     if not verified:
         with machine(cloud, region, image=image["selfLink"], nat=nat) as host:
-            run_remote(host, files, "check_image.sh", verbose=verbose)
+            run_remote(
+                host, files, "check_image.sh", verbose=verbose, archives=archives
+            )
     if not verified or not complete:
         operation(
             cloud,

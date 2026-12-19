@@ -13,6 +13,13 @@ from pathlib import Path
 
 
 def install_lean(root, config):
+    if __package__:
+        from . import seed
+    else:
+        import seed
+    if seed.claim(root, strict=os.environ.get("DGCLOUD_REQUIRE_OFFLINE") == "1"):
+        print("VIPER · verified cached project build", flush=True)
+        return
     builds = []
     pins = set()
     for repo, key in (

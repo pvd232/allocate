@@ -377,8 +377,16 @@ For a uv project using `viper-provenance = { path = "../viper", editable = true 
 set `viper-revision` under `[tool.dgcloud]` in `pyproject.toml` to a full 40-character
 Git commit. The launch host fetches that commit from the same GitHub owner's
 `viper` repository. CPU and GPU workers install it at `~/projects/viper` before
-locked sync. Existing compatible images remain usable. A cache miss uses Ubuntu
-because a manifest-only image builder lacks the sibling source.
+locked sync. An automatic CPU launch with an editable VIPER dependency or selected
+Lean targets builds and verifies a source-bound image first if the exact build
+inputs have no verified image. The private source bundles are used only on the
+temporary builder and verifier disks; the image carries Python package and Lean
+build caches, not the repositories, credentials, or VIPER payloads. The image key
+includes locked Python inputs, the VIPER revision, and the project Lean tree.
+An ordinary experiment commit with unchanged build inputs retains the image.
+Use `dgcloud image build bami --with-tunnel` to prepare it explicitly, or
+`--image ubuntu` to bypass image preparation. An exact source-bound image must
+pass offline `uv sync` and `lake --no-build` on launch; no online fallback is used.
 
 ### Turnkey project setup
 

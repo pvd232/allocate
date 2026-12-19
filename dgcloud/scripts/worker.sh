@@ -110,6 +110,9 @@ if [[ -f $infra/viper.bundle ]]; then
     git -C "$sibling" branch --unset-upstream
     printf 'VIPER %s installed at %s\n' "${10}" "$sibling"
 fi
+if [[ ${DGCLOUD_REQUIRE_OFFLINE:-0} == 1 ]]; then
+    sudo -n test -f /opt/allocate-seed/project-seed.json || { echo "Missing exact project image seed" >&2; exit 1; }
+fi
 if [[ -f uv.lock && -f pyproject.toml ]]; then
     if ! command -v uv >/dev/null; then
         bash "$scripts/install_uv.sh" "$HOME/.local/bin/uv"

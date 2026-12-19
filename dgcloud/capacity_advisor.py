@@ -19,14 +19,27 @@ _DEFAULT_REGIONS = {
         "us-east4",
         *(r for r in locations.REGIONS if r.startswith("us-") and r != "us-east4"),
     ),
-    "gpu": (
-        "asia-east1",
-        "asia-east2",
-        "asia-northeast1",
-        "asia-northeast2",
-        "asia-northeast3",
-    ),
+    "gpu": tuple(locations.REGIONS),
 }
+
+
+def search_regions(cloud, kind, region=None):
+    """Share live worldwide discovery across launch, refresh and Spot comparison."""
+    if region and region != "us":
+        return (region,)
+    if not region and (kind == "cpu" or cloud.settings.regions):
+        return placement_regions(cloud.settings, kind)
+    page = cloud.call("/regions?maxResults=500")
+    if page.get("nextPageToken"):
+        raise RuntimeError("Incomplete GCP region inventory")
+    regions = sorted(
+        r["name"]
+        for r in page["items"]
+        if region != "us" or r["name"].startswith("us-")
+    )
+    if not regions:
+        raise ValueError("No matching Google Cloud regions")
+    return regions
 
 
 def diagnostic_regions(settings):
@@ -53,6 +66,7 @@ class Request:
     test_image: bool = False
     nat: str = "ephemeral"
     machine_type: str | None = None
+    data_region: str | None = None
 
     def __post_init__(self):
         if self.kind not in ("cpu", "gpu"):
@@ -246,16 +260,14 @@ def regional(cloud, req, region, global_quotas):
 def plan(cloud, req, *, regions=None):
     """Rank placements using an explicit region or the configured region order."""
     progress.stage(f"Checking {req.kind.upper()} capacity and quotas")
-    if req.region:
-        regions = (req.region,)
-    elif regions is None:
-        regions = placement_regions(cloud.settings, req.kind)
+    if regions is None:
+        regions = search_regions(cloud, req.kind, req.region)
     if not regions:
         raise ValueError("Choose a region with --region or configure regions.")
     global_quotas = {r["metric"]: r for r in cloud.call("")["quotas"]}
     choices = []
     excluded = {}
-    with ThreadPoolExecutor(max_workers=9 if req.kind == "cpu" else 5) as pool:
+    with ThreadPoolExecutor(max_workers=10) as pool:
         tasks = {
             r: pool.submit(regional, cloud, req, r, global_quotas) for r in regions
         }

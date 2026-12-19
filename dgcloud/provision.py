@@ -8,13 +8,17 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 
 def install_lean(root, config):
     builds = []
     pins = set()
-    for repo, key in ((root.parent / "viper", "viper-lean-targets"), (root, "lean-targets")):
+    for repo, key in (
+        (root.parent / "viper", "viper-lean-targets"),
+        (root, "lean-targets"),
+    ):
         targets = config.get(key, [])
         if not targets:
             continue
@@ -31,10 +35,13 @@ def install_lean(root, config):
     if len(pins) != 1 or not re.fullmatch(r"leanprover/lean4:v\d+\.\d+\.\d+", pin):
         raise ValueError("Expected matching Lean release pins")
     script = Path(__file__).parent / "scripts/install_lean.sh"
+    print("DGCLOUD_STAGE Installing Lean", flush=True)
     subprocess.run(["bash", script, pin], check=True)
     os.environ["PATH"] = f"{Path.home()}/.elan/bin:" + os.environ["PATH"]
     for directory, targets in builds:
-        print(f"Building {directory} with {pin}")
+        print(
+            f"DGCLOUD_STAGE Building Lean targets · {directory.parent.name}", flush=True
+        )
         subprocess.run(["lake", "build", *targets], cwd=directory, check=True)
 
 
@@ -49,7 +56,9 @@ def inputs(bucket, prefix, owner, workspace):
     directory.mkdir(exist_ok=True)
     remote = storage.Client().bucket(bucket)
     base = f"{prefix}/{owner}/{workspace}"
-    for name, digest in config["inputs"].items():
+
+    def download(item):
+        name, digest = item
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name) or not re.fullmatch(
             r"[0-9a-f]{64}", digest
         ):
@@ -61,7 +70,7 @@ def inputs(bucket, prefix, owner, workspace):
             with path.open("rb") as stream:
                 if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
                     raise ValueError(f"Existing input differs from pin at {path}")
-            continue
+            return
         print(f"Fetching {name}")
         with tempfile.NamedTemporaryFile(dir=directory) as stream:
             try:
@@ -75,11 +84,21 @@ def inputs(bucket, prefix, owner, workspace):
                 raise ValueError(f"SHA-256 mismatch for {name}")
             os.link(stream.name, path)
 
+    items = config["inputs"].items()
+    print(f"DGCLOUD_STAGE Fetching project inputs · 0/{len(items)}", flush=True)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for n, _ in enumerate(pool.map(download, items), 1):
+            print(
+                f"DGCLOUD_STAGE Fetching project inputs · {n}/{len(items)}", flush=True
+            )
+
 
 def shell_settings(root, config):
     lines = []
     if config.get("lean-targets") or config.get("viper-lean-targets"):
-        lines.append('case ":$PATH:" in *":$HOME/.elan/bin:"*) ;; *) export PATH="$HOME/.elan/bin:$PATH" ;; esac')
+        lines.append(
+            'case ":$PATH:" in *":$HOME/.elan/bin:"*) ;; *) export PATH="$HOME/.elan/bin:$PATH" ;; esac'
+        )
     if root.name == "bami" and "diagnostics.bin" in config.get("inputs", {}):
         lines.append("export BAMI_PORTABLE_INPUTS=" + shlex.quote(str(root / "inputs")))
         lines.append('export ORIGINAL="$BAMI_PORTABLE_INPUTS/diagnostics.bin"')
@@ -99,8 +118,16 @@ def provision(revision, bucket):
     sys.path.insert(0, str(here))
     import environment
 
-    config = environment._manifest(root, revision, "pyproject.toml").get("tool", {}).get("dgcloud", {})
+    config = (
+        environment._manifest(root, revision, "pyproject.toml")
+        .get("tool", {})
+        .get("dgcloud", {})
+    )
     install_lean(root, config)
+    if os.environ.get("DGCLOUD_SCP") == "1":
+        print("VIPER · skipping automatic data downloads for --scp", flush=True)
+        shell_settings(root, config)
+        return
     hydrate = config.get("hydrate", False)
     restore = (here.parent / "recovery.tar.gz").is_file()
     if hydrate or restore or config.get("inputs"):
@@ -110,7 +137,9 @@ def provision(revision, bucket):
         if hydrate or restore:
             environment.fetch_artifacts(root, command)
         if config.get("inputs"):
-            subprocess.run([command[0], "-IBu", __file__, "--inputs", *command[-4:]], check=True)
+            subprocess.run(
+                [command[0], "-IBu", __file__, "--inputs", *command[-4:]], check=True
+            )
     shell_settings(root, config)
 
 

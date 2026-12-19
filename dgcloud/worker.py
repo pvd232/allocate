@@ -492,6 +492,7 @@ def install(
     verbose=False,
     tunnel=None,
     bare_bucket=None,
+    minimal=False,
 ):
     """Install the payload via IAP using the VM's attached identity for nested work."""
     vm, ssh, flags = host
@@ -516,7 +517,7 @@ def install(
         f'set -eu; test "$(hostname -s)" = {shlex.quote(vm["name"])}; '
         'umask 077; mkdir -p "$HOME/tools"; mkdir "$HOME/tools/dgcloud"; '
         'cd "$HOME/tools/dgcloud"; tar -xf -; '
-        f"DGCLOUD_VERBOSE={int(verbose)} bash dgcloud/scripts/worker.sh "
+        f"DGCLOUD_SCP={int(minimal)} DGCLOUD_VERBOSE={int(verbose)} bash dgcloud/scripts/worker.sh "
         + shlex.join(args)
     )
     progress.stage(
@@ -531,11 +532,15 @@ def install(
     if tunnel:
         command += " && " + shlex.join(tunnel_argv(tunnel, vm["id"]))
     manifest = source.manifests.get("pyproject.toml") if source else None
-    options = tomllib.loads(manifest.decode()).get("tool", {}).get("dgcloud", {}) if manifest else {}
+    options = (
+        tomllib.loads(manifest.decode()).get("tool", {}).get("dgcloud", {})
+        if manifest
+        else {}
+    )
     with archive.open("rb") as stream:
         return progress.run_setup(
             [*ssh, "--command=" + command, *flags],
             stdin=stream,
-            timeout=3600 if options.get("hydrate") else 1200,
+            timeout=3600 if options.get("hydrate") and not minimal else 1200,
             verbose=verbose,
         )

@@ -33,6 +33,7 @@ class Settings:
     ssh_forward_agent: bool = False
     tunnel_project: str | None = None
     tunnel_secret: str | None = None
+    machine_tunnels: dict = field(default_factory=dict)
     tunnel_version: str = "latest"
     # Retain the result of the same discovery pass when init considers saving it.
     label: str = field(default="", repr=False, compare=False)
@@ -100,6 +101,16 @@ class Settings:
             _validate("tunnel.project", project, _RULES["project"])
             return f"projects/{project}/secrets/{self.tunnel_secret}/versions/{self.tunnel_version}"
         return None
+
+    def machine_tunnel(self, kind, secret):
+        if secret is None or secret is True:
+            if name := self.machine_tunnels.get(kind):
+                return self.tunnel_resource(name)
+            if secret is True and self.machine_tunnels:
+                raise ValueError(
+                    f"Set the {kind} tunnel in ~/.config/dgcloud/config.toml"
+                )
+        return self.tunnel_resource(secret)
 
     def tunnel_resource(self, secret):
         """Resolve a launch request to a Secret Manager version name."""
@@ -226,6 +237,39 @@ def _read(path, *, user=False):
         raise ValueError(f"{path}: {exc}") from exc
     values = {}
     for section, table in tables.items():
+        if (
+            user
+            and section not in (*_SECTIONS, "cpu", "gpu")
+            and isinstance(table, dict)
+        ):
+            # Profile and project names share the same scope as the managed SSH aliases.
+            for project, machines in table.items():
+                _validate("project", project, _PROJECT)
+                if not isinstance(machines, dict) or set(machines) - {
+                    "cpu",
+                    "gpu",
+                    "account",
+                }:
+                    raise ValueError(f"Invalid tunnel map in {path}")
+                if "account" in machines:
+                    _validate("account", machines["account"], _RULES["account"])
+                mapping = {}
+                for kind in ("cpu", "gpu"):
+                    if kind in machines:
+                        entry = machines[kind]
+                        if not isinstance(entry, dict) or set(entry) != {"tunnel"}:
+                            raise ValueError(
+                                f"Expected {section}.{project}.{kind}.tunnel"
+                            )
+                        _validate("tunnel", entry["tunnel"], _RULES["tunnel_secret"])
+                        mapping[kind] = entry["tunnel"]
+                if not mapping or len(set(mapping.values())) != len(mapping):
+                    raise ValueError("Choose a separate tunnel for each worker type")
+                values.setdefault("_machines", {})[section, project] = (
+                    machines.get("account"),
+                    mapping,
+                )
+            continue
         if section not in (*_SECTIONS, "cpu", "gpu") or not isinstance(table, dict):
             raise ValueError(
                 f"Expected a supported settings table for {section} in {path}"
@@ -303,7 +347,17 @@ def resolve(
     if gcp_project is not None:
         values["project_override"] = gcp_project != values.get("project")
         values["project"] = gcp_project
-    return Settings(**values)
+    profiles = values.pop("_machines", {})
+    label = values.get("label")
+    if not label and values.get("account") == values.get("service_account"):
+        label = "worker"
+    principal, tunnels = profiles.get((label, values.get("project")), (None, {}))
+    if principal and principal.lower() != values.get("account", "").lower():
+        raise ContextError("The tunnel account differs from the selected profile")
+    settings = Settings(**values, machine_tunnels=tunnels)
+    for name in tunnels.values():
+        settings.tunnel_resource(name)
+    return settings
 
 
 def render_for_worker(settings: Settings) -> str:
@@ -319,4 +373,12 @@ def render_for_worker(settings: Settings) -> str:
     if settings.regions:
         gcp["regions"] = settings.regions
     lines = ["[gcp]", *(f"{key} = {json.dumps(value)}" for key, value in gcp.items())]
+    for kind, secret in settings.machine_tunnels.items():
+        lines.extend(
+            [
+                "",
+                f"[worker.{settings.project}.{kind}]",
+                f"tunnel = {json.dumps(secret)}",
+            ]
+        )
     return "\n".join([*lines, "", "[network]", f"nat = {json.dumps(settings.nat)}"])

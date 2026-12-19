@@ -258,6 +258,7 @@ class PricingTests(unittest.TestCase):
 
     def test_spot_comparison_uses_placement_defaults(self):
         cloud = Mock(settings=Settings())
+        cloud.call.return_value = {"items": [{"name":"asia-east1"},{"name":"us-west4"}]}
         with (
             patch.object(
                 pricing, "plan", side_effect=lambda *args, **kwargs: {}
@@ -267,7 +268,7 @@ class PricingTests(unittest.TestCase):
             for kind in ("cpu", "gpu"):
                 report = pricing.compare(cloud, kind)
                 regions = plan.call_args.kwargs["regions"]
-                self.assertEqual(tuple(report["usd_per_hour"]), regions)
+                self.assertEqual(tuple(report["usd_per_hour"]), tuple(regions))
                 self.assertEqual(
                     regions[0], "us-east4" if kind == "cpu" else "asia-east1"
                 )

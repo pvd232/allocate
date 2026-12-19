@@ -1,6 +1,7 @@
 """Sparse CLI updates from the latest observation, without extra cloud requests."""
 
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -17,6 +18,7 @@ class Reporter:
         self.terminal = Lock()
         self.shown = ("", "")
         self.stages = None
+        self.setup_log = None
 
     def tick(self, now):
         message, detail = self.current
@@ -27,6 +29,19 @@ class Reporter:
                 phase = path.read_text(errors="replace").strip()
                 if phase:
                     message, _, detail = phase.partition("\t")
+        log = self.setup_log
+        if log is not None:
+            with suppress(OSError, ValueError):
+                # pread leaves the installer's append offset untouched.
+                fd = log.fileno()
+                tail = os.pread(fd, 65536, max(0, os.fstat(fd).st_size - 65536))
+                phases = re.findall(
+                    r"^DGCLOUD_STAGE ([A-Za-z0-9 ./·_-]{1,140})\r?\n",
+                    tail.decode(errors="replace"),
+                    re.MULTILINE,
+                )
+                if phases:
+                    message, _, detail = phases[-1].partition(" · ")
         elapsed = int(now - self.started)
         # A new phase is more useful than a changing percentage or a heartbeat.
         if message != self.shown[0]:
@@ -147,6 +162,7 @@ def run_setup(
         success = False
         if reporter:
             reporter.stages = stages
+            reporter.setup_log = log
         try:
             with subprocess.Popen(
                 argv,
@@ -170,6 +186,7 @@ def run_setup(
         finally:
             if reporter:
                 reporter.stages = None
+                reporter.setup_log = None
             log.seek(0)
             for line in log:
                 if any(

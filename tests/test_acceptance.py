@@ -116,6 +116,8 @@ class Acceptance(unittest.TestCase):
                 "image",
                 "branch",
                 "tunnel",
+                "scp",
+                "no_tunnel",
                 "bare",
                 "restore",
                 "json",

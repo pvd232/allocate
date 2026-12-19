@@ -196,6 +196,7 @@ class WorkerAccess(unittest.TestCase):
                 patch.object(iap, "setup", side_effect=AssertionError),
                 patch.object(network, "setup", side_effect=AssertionError),
                 patch("dgcloud.worker.package"),
+                patch("dgcloud.buckets.ensure") as ensure,
                 patch("dgcloud.worker.select_image", return_value=(None, None, None)),
                 patch.dict(
                     launch.__globals__,
@@ -209,6 +210,7 @@ class WorkerAccess(unittest.TestCase):
                 else:
                     with self.assertRaisesRegex(RuntimeError, "admit"):
                         launch(args, host(), Path("."))
+                self.assertEqual(ensure.call_count, int(not plan))
 
     def test_terminal_denial_does_not_repeat_ssh(self):
         from dgcloud import project

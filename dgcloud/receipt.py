@@ -163,6 +163,8 @@ def emit(kind, lease, direct, *, as_json=False):
             )
         if saved := lease.get("restore"):
             field("Restored", saved_work(saved))
+    if upload := lease.get("scp"):
+        field("Data", f"{upload} · automatic downloads skipped")
     if key := lease.get("github_deploy_key"):
         field("GitHub", f"{key['repository']} · unattended pushes enabled")
     elif repo := lease.get("github_parent_repository"):

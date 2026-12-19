@@ -1,11 +1,17 @@
 """Project-relative rsync over a private snapshot of the verified IAP route."""
 
+import ipaddress
+import os
+import pwd
 import re
 import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 
 from . import accounts, lifecycle, progress, ssh_config
@@ -43,6 +49,11 @@ def endpoint(source, destination):
     local = destination if left else source
     if REMOTE.match(local) or re.match(r"^[^/]+:", local):
         raise ValueError("Use a local path and one worker endpoint")
+    validate_path(path)
+    return target, path or ".", Path(local).expanduser().absolute(), bool(right)
+
+
+def validate_path(path):
     if path.startswith("/") or any(
         not re.fullmatch(r"[A-Za-z0-9_.][A-Za-z0-9_.+-]*", part)
         or part == ".."
@@ -52,7 +63,6 @@ def endpoint(source, destination):
         raise ValueError(
             "Use a project-relative worker path without credentials or '..'"
         )
-    return target, path or ".", Path(local).expanduser().absolute(), bool(right)
 
 
 def blocked(name):
@@ -73,7 +83,7 @@ def check(local, upload):
         raise ValueError(f"Missing file or directory: {local}")
 
 
-def server(vm, path, upload):
+def checkout(vm, path):
     # Never use a remote shell's current directory or follow a project symlink.
     command = [
         "set -eu",
@@ -88,6 +98,11 @@ def server(vm, path, upload):
     ]
     for parent in reversed([Path(path), *Path(path).parents]):
         command.append("test ! -L " + shlex.quote(str(parent)))
+    return command
+
+
+def server(vm, path, upload):
+    command = checkout(vm, path)
     if upload:
         # Keep partial files out of Git and out of the Spot recovery archive.
         command.extend(
@@ -101,7 +116,7 @@ def server(vm, path, upload):
     return "; ".join(command)
 
 
-def copy(cloud, vm, local, path, upload, *, shell=False):
+def route_for(cloud, vm, shell=False):
     short = ssh_config.role(vm["name"])
     route = ssh_config.alias(
         vm["name"],
@@ -112,7 +127,20 @@ def copy(cloud, vm, local, path, upload, *, shell=False):
         zone=vm["zone"],
         forward_agent=shell and cloud.settings.ssh_forward_agent,
     )
-    host = accounts.ssh_name(short)
+    return accounts.ssh_name(short), route
+
+
+def options():
+    return [
+        "rsync",
+        "-rt",
+        "--progress",
+        *("--exclude=" + item for item in (*EXCLUDE, ".dgcloud-partial")),
+    ]
+
+
+def copy(cloud, vm, local, path, upload, *, shell=False):
+    host, route = route_for(cloud, vm, shell)
     with tempfile.TemporaryDirectory() as tmp, progress.pause():
         config = Path(tmp) / "config"
         config.write_text(route)
@@ -136,15 +164,12 @@ def copy(cloud, vm, local, path, upload, *, shell=False):
         )
         wrapper.chmod(0o700)
         cmd = [
-            "rsync",
-            "-rt",
-            "--progress",
+            *options(),
             "-e",
             shlex.quote(str(wrapper)),
         ]
         if not upload:
             cmd += ["--partial-dir=.dgcloud-partial"]
-        cmd += ["--exclude=" + item for item in (*EXCLUDE, ".dgcloud-partial")]
         if subprocess.run(
             [*cmd, "--", *ends], stdout=sys.stderr, check=False
         ).returncode:
@@ -156,13 +181,143 @@ def copy(cloud, vm, local, path, upload, *, shell=False):
             return subprocess.call([*ssh, host])
 
 
-def existing(cloud, source, destination, plan):
-    target, path, local, upload = endpoint(source, destination)
-    check(local, upload)
+def running(cloud, target, rows=None):
     short = target if target in lifecycle.WORKLOAD else ssh_config.role(target)
-    vm = lifecycle.select(cloud, short, None if target == short else target)
+    vm = lifecycle.select(cloud, short, None if target == short else target, rows=rows)
     if not vm or vm["status"] != "RUNNING":
         raise ValueError(f"No running {target} in {cloud.project} for {cloud.account}")
+    return vm
+
+
+@contextmanager
+def transfer_agent(tmp, src, dst, user, known):
+    """Forward one short-lived signing capability restricted to this SSH hop."""
+    sock = str(tmp / "agent")
+    env = {**os.environ, "SSH_AUTH_SOCK": sock}
+    with subprocess.Popen(
+        ["ssh-agent", "-D", "-a", sock],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    ) as agent:
+        try:
+            for _ in range(100):
+                if Path(sock).is_socket():
+                    break
+                time.sleep(0.02)
+            subprocess.run(
+                [
+                    "ssh-add",
+                    "-q",
+                    "-t",
+                    "120",
+                    "-H",
+                    str(known),
+                    "-h",
+                    src,
+                    "-h",
+                    f"{src}>{user}@{dst}",
+                    str(Path.home() / ".ssh/google_compute_engine"),
+                ],
+                check=True,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                timeout=12,
+            )
+            yield env
+        finally:
+            agent.terminate()
+
+
+def direct(cloud, left, right, plan, *, expected=None):
+    """Control both endpoints over IAP. The data socket stays inside the VPC."""
+    validate_path(left[2])
+    validate_path(right[2])
+    rows = lifecycle.inventory(cloud)
+    source, dest = (running(cloud, match[1], rows) for match in (left, right))
+    if expected and (source["id"], dest["id"]) != expected:
+        raise ValueError("Transfer worker changed during launch")
+    if source["id"] == dest["id"]:
+        raise ValueError("Choose two different workers")
+    print(
+        f"{cloud.account} · {cloud.project} · {source['name']}:{left[2]} → {dest['name']}:{right[2]}",
+        flush=True,
+        file=sys.stderr,
+    )
+    if plan:
+        return
+    address = str(ipaddress.IPv4Address(dest["networkInterfaces"][0]["networkIP"]))
+    if not ipaddress.ip_address(address).is_private:
+        raise ValueError("Expected a private destination address")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(lambda vm: lifecycle.connection(cloud, vm), (source, dest)))
+    host, route = route_for(cloud, source)
+    route_for(cloud, dest)
+    src, dst = ("compute." + str(vm["id"]) for vm in (source, dest))
+    user = pwd.getpwuid(os.getuid()).pw_name
+    known = Path.home() / ".ssh/google_compute_known_hosts"
+    keys = [
+        line
+        for line in known.read_text().splitlines()
+        if line.startswith(dst + " ssh-ed25519 ")
+    ]
+    if len(keys) != 1:
+        raise ValueError("Expected one verified destination host key")
+    with tempfile.TemporaryDirectory() as directory, progress.pause():
+        tmp = Path(directory)
+        config = tmp / "config"
+        config.write_text(route)
+        command = checkout(source, left[2])
+        command += [
+            "tmp=$(mktemp -d)",
+            'trap \'rm -f "$tmp/hosts"; rmdir "$tmp"\' EXIT',
+            "echo " + shlex.quote(keys[0]) + ' > "$tmp/hosts"',
+        ]
+        hop = [
+            "ssh",
+            "-F",
+            "/dev/null",
+            "-a",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ConnectTimeout=12",
+            "-o",
+            "StrictHostKeyChecking=yes",
+            "-o",
+            "HostKeyAlias=" + dst,
+        ]
+        cmd = [*options(), "--rsync-path=" + server(dest, right[2], True)]
+        command.append(
+            shlex.join(cmd)
+            + ' -e "'
+            + shlex.join(hop)
+            + ' -o UserKnownHostsFile=$tmp/hosts" -- '
+            + shlex.join([left[2] or "./", f"{user}@{address}:" + (right[2] or ".")])
+        )
+        with transfer_agent(tmp, src, dst, user, known) as env:
+            return subprocess.call(
+                [
+                    "ssh",
+                    "-F",
+                    str(config),
+                    "-A",
+                    "-o",
+                    "BatchMode=yes",
+                    host,
+                    "; ".join(command),
+                ],
+                env=env,
+                stdout=sys.stderr,
+            )
+
+
+def existing(cloud, source, destination, plan):
+    left, right = REMOTE.fullmatch(source), REMOTE.fullmatch(destination)
+    if left and right:
+        return direct(cloud, left, right, plan)
+    target, path, local, upload = endpoint(source, destination)
+    check(local, upload)
+    vm = running(cloud, target)
     if plan:
         print(
             f"{cloud.account} · {cloud.project} · {vm['name']}\n{source} → {destination}"
@@ -170,3 +325,30 @@ def existing(cloud, source, destination, plan):
         return
     lifecycle.connection(cloud, vm)
     return copy(cloud, vm, local, path, upload)
+
+
+def launch_source(cloud, value):
+    """Pin the source before allocating a VM."""
+    match = REMOTE.fullmatch(value)
+    if match:
+        validate_path(match[2])
+        return running(cloud, match[1])
+    check(Path(value).expanduser().absolute(), True)
+    return None
+
+
+def deliver(cloud, lease, upload, source, *, shell):
+    if source is None:
+        return copy(
+            cloud, lease, Path(upload).expanduser().absolute(), ".", True, shell=shell
+        )
+    left = REMOTE.fullmatch(source["name"] + ":" + REMOTE.fullmatch(upload)[2])
+    right = REMOTE.fullmatch(lease["name"] + ":")
+    result = direct(cloud, left, right, False, expected=(source["id"], lease["id"]))
+    if result or not (shell and sys.stdin.isatty() and sys.stdout.isatty()):
+        return result
+    host, route = route_for(cloud, lease, shell=True)
+    with tempfile.TemporaryDirectory() as tmp, progress.pause():
+        config = Path(tmp) / "config"
+        config.write_text(route)
+        return subprocess.call(["ssh", "-F", str(config), host])

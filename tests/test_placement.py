@@ -213,7 +213,7 @@ class PricedPlacement(unittest.TestCase):
         self.prices.assert_not_called()
 
     def test_gpu_plan_prices_and_groups_without_ssh(self):
-        with patch.object(latency, "annotate", side_effect=AssertionError):
+        with patch.object(latency, "annotate", wraps=latency.annotate) as annotate:
             for model in ("STANDARD", "FLEX_START"):
                 with self.subTest(model=model):
                     report = pricing.placement(self.cloud, Request("gpu", model, 28800))
@@ -234,6 +234,7 @@ class PricedPlacement(unittest.TestCase):
                     self.assertEqual("(Standard rate)" in text, model == "FLEX_START")
                     self.assertNotIn("SSH", text)
                     self.assertEqual(len(json.loads(json.dumps(report))["ranked"]), 4)
+            self.assertEqual(annotate.call_count, 2)
 
     def test_gpu_spot_table_follows_advisor_for_price_ties(self):
         self.rates[MID]["spot"] = self.rates[EAST]["spot"]
@@ -246,8 +247,9 @@ class PricedPlacement(unittest.TestCase):
         table = pricing.table(report)
         self.assertLess(table.index(WEST), table.index(EAST))
         self.assertLess(table.index(EAST), table.index(MID))
-        self.assertNotIn("SSH", table)
-        self.recent.assert_not_called()
+        self.assertIn("SSH", table)
+        self.assertIn("180.0 ms", table)
+        self.assertTrue(self.recent.called)
 
     def test_gpu_missing_rate_and_catalog_failure_preserve_capacity(self):
         self.rates[WEST]["spot"] = math.nan

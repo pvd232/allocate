@@ -378,10 +378,14 @@ class ExampleInvocations(unittest.TestCase):
             self.assertEqual(args.json, "--json" in words)
             self.effects["leases.admit"].assert_not_called()
         elif command == "save":
+            mode = next(
+                (w[2:] for w in words if w in ("--hush", "--watch", "--status")), None
+            )
             self.effects["lifecycle.save"].assert_called_once_with(
-                [arg for arg in words[1:] if arg != "--plan"],
+                [arg for arg in words[1:] if not arg.startswith("--")],
                 dry_run="--plan" in words,
                 cloud=self.cloud,
+                **({"mode": mode} if mode else {}),
             )
         elif command in ("status", "time", "cost"):
             action = "time_left" if command == "time" else command
@@ -458,7 +462,7 @@ class ExampleInvocations(unittest.TestCase):
             )
         elif command == "scp":
             self.effects["transfer.existing"].assert_called_once_with(
-                self.cloud, words[1], words[2], False
+                self.cloud, words[1], words[2], "--plan" in words
             )
         elif command == "ssh":
             self.effects["lifecycle.refresh"].assert_called_once_with(
@@ -584,6 +588,9 @@ class ExampleInvocations(unittest.TestCase):
                 self.launch_json(*args, "--plan")
                 copy.assert_not_called()
                 self.launch_json(*args)
+                self.assertTrue(
+                    self.effects["worker.install"].call_args.kwargs["minimal"]
+                )
                 copy.assert_called_once_with(
                     self.cloud,
                     self.effects["leases.admit"].return_value,

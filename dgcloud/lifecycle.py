@@ -28,7 +28,7 @@ def inventory(cloud):
         cloud,
         "allocate-owner",
         owner,
-        "name,id,zone,status,labels,creationTimestamp,machineType,metadata/items(key,value),"
+        "name,id,zone,status,labels,networkInterfaces(networkIP),creationTimestamp,machineType,metadata/items(key,value),"
         "disks(boot,diskSizeGb),lastStartTimestamp,lastStopTimestamp,scheduling,"
         "resourceStatus/scheduling/terminationTimestamp",
     )

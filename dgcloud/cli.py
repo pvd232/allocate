@@ -427,14 +427,21 @@ def _parse_command(argv):
         p.add_argument(
             "--scp",
             metavar="PATH",
-            help="Upload a file or directory into the checkout and connect over SSH",
+            help="Upload only this data, skip VIPER hydration and configured inputs, then connect over SSH",
         )
         p.add_argument("--branch", help="Committed branch of the selected project")
-        p.add_argument(
+        tunnel_options = p.add_mutually_exclusive_group()
+        tunnel_options.add_argument(
+            "--no-tunnel",
+            action="store_true",
+            help="Skip the configured tunnel for this launch",
+        )
+        tunnel_options.add_argument(
             "--tunnel",
+            metavar="SECRET_NAME",
             nargs="?",
             const=True,
-            help="Use a Google Secret Manager secret name. The OpenAI tunnel ID and API key go inside the secret. Omit the name to use the default set by dgcloud tunnel. Attach to a running VM, or supply a project or --bare to launch. --plan checks secret version metadata.",
+            help="Use a Google Secret Manager secret name. The OpenAI tunnel ID and API key go inside the secret. Omit the flag to use the configured CPU or GPU tunnel. Attach to a running VM, or supply a project or --bare to launch. --plan checks secret version metadata.",
         )
         source = p.add_mutually_exclusive_group()
         source.add_argument(
@@ -470,15 +477,15 @@ def _parse_command(argv):
         )
         p.add_argument(
             "--region",
-            type=region_name,
-            help="Limit placement to one region. Defaults to US regions ranked by price and SSH latency."
+            type=lambda value: value if value == "us" else region_name(value),
+            help="One region or us. Defaults to US regions ranked by price and SSH latency."
             if kind == "cpu"
-            else "Limit placement to one region. Defaults to East Asia ranked by price.",
+            else "One region or us. Defaults to worldwide GPU search.",
         )
         p.add_argument(
             "--duration",
             type=duration,
-            help="Runtime limit, e.g. 4h. CPU defaults to 4h. GPU requires a limit. Spot requires at least 1h.",
+            help="Runtime limit, e.g. 4h. CPU and GPU default to 4h. Spot requires at least 1h.",
         )
         modes = p.add_mutually_exclusive_group()
         for flag, model, explanation in [
@@ -533,7 +540,7 @@ def _parse_command(argv):
     p.add_argument(
         "--region",
         type=lambda value: value if value == "us" else region_name(value),
-        help="One region or us. Defaults to US for CPU and East Asia for GPU",
+        help="One region or us. Defaults to US for CPU and worldwide for GPU",
     )
     p.add_argument(
         "--refresh", action="store_true", help="Bypass the one-hour public price cache"
@@ -660,7 +667,10 @@ def _parse_command(argv):
     )
     p.add_argument("--gcp-project", help="Use this Google Cloud project")
     p.add_argument("--json", action="store_true", help="Print JSON")
-    p = command("scp", help="Copy files to or from a running worker’s project over SSH")
+    p = command(
+        "scp",
+        help="Copy files over SSH between your computer and workers or directly between workers",
+    )
     p.add_argument("source")
     p.add_argument("destination")
     p.add_argument(
@@ -873,7 +883,7 @@ def dispatch(cli, args):
             )
         # Resolve the active identity before checkout detection or launch defaults.
         settings = resolve(gcp_project=args.gcp_project)
-        resource = settings.tunnel_resource(args.tunnel)
+        resource = settings.machine_tunnel(args.kind, args.tunnel)
         with accounts.credentials(settings, temporary=bool(override)):
             return lifecycle.attach_tunnel(
                 Cloud(settings),
@@ -921,7 +931,12 @@ def dispatch(cli, args):
         repo is not None
         and (
             (args.kind == "init" and args.access)
-            or (launching and args.tunnel and not args.plan)
+            or (
+                launching
+                and not args.no_tunnel
+                and (args.tunnel or settings.machine_tunnels.get(args.kind))
+                and not args.plan
+            )
         )
     ):
         trusted = existing or resolve(gcp_project=args.gcp_project)
@@ -971,6 +986,10 @@ def _run_configured(cli, args, settings, repo, launching):
                 [
                     ("Account", settings.label or settings.account),
                     ("Project", settings.project),
+                    *(
+                        (kind.upper(), secret)
+                        for kind, secret in settings.machine_tunnels.items()
+                    ),
                     (
                         "Default",
                         default or "No default. Run dgcloud tunnel SECRET_NAME.",
@@ -988,12 +1007,12 @@ def _run_configured(cli, args, settings, repo, launching):
             args.project = str(repo)
         if args.branch and not args.project:
             cli.error("--branch requires a project")
-        args.tunnel = settings.tunnel_resource(args.tunnel)
+        args.tunnel = (
+            None if args.no_tunnel else settings.machine_tunnel(args.kind, args.tunnel)
+        )
         options = getattr(settings, args.kind)
         if args.duration is None:
-            limit = options.get("duration", "4h" if args.kind == "cpu" else None)
-            if limit is None:
-                cli.error("Set --duration for a GPU or configure gpu.duration")
+            limit = options.get("duration", "4h")
             try:
                 args.duration = duration(limit)
             except argparse.ArgumentTypeError as exc:
@@ -1069,11 +1088,11 @@ def _run_configured(cli, args, settings, repo, launching):
 def launch(args, cloud, directory):
     """Share one pipeline from source selection through SSH for every worker."""
     upload = getattr(args, "scp", None)
+    upload_source = None
     if upload:
         if not args.project:
             raise ValueError("--scp requires a project checkout")
-        upload = Path(upload).expanduser().absolute()
-        transfer.check(upload, True)
+        upload_source = transfer.launch_source(cloud, upload)
     if cloud.account == cloud.service_account and not args.plan:
         iap.verify(cloud)
     if args.tunnel and (args.plan or cloud.account != cloud.service_account):
@@ -1086,6 +1105,7 @@ def launch(args, cloud, directory):
         flex_wait=getattr(args, "flex_wait", None) or 0,
         nat=args.nat,
         machine_type=args.machine,
+        data_region=upload_source["zone"].rsplit("-", 1)[0] if upload_source else None,
     )
 
     def inputs():
@@ -1170,6 +1190,7 @@ def launch(args, cloud, directory):
     details = {}
     if upload:
         details["scp"] = str(upload)
+        details["hydrate"] = False
     if saved:
         details["restore"] = saved
     if source:
@@ -1220,7 +1241,9 @@ def launch(args, cloud, directory):
             slug = git_access._github_slug(args.project) if args.project else None
             show_plan(report, github=slug)
             if upload:
-                print(f"Upload {upload} → ~/projects/{source.name}/")
+                print(
+                    f"Upload {upload} → ~/projects/{source.name}/ · skip VIPER hydration and project inputs"
+                )
         if not report["ranked"]:
             raise SystemExit(1)
         return
@@ -1279,6 +1302,7 @@ def launch(args, cloud, directory):
             verbose=args.verbose,
             tunnel=args.tunnel,
             bare_bucket=details["bucket"] if not source else None,
+            **({"minimal": True} if upload else {}),
         )
         if args.tunnel:
             details["tunnel"] = "ready"
@@ -1296,7 +1320,9 @@ def launch(args, cloud, directory):
         )
 
     if upload:
-        return transfer.copy(cloud, lease, upload, ".", True, shell=not args.json)
+        return transfer.deliver(
+            cloud, lease, upload, upload_source, shell=not args.json
+        )
 
 
 @contextmanager

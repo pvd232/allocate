@@ -105,7 +105,6 @@ class DgcloudTests(unittest.TestCase):
             "cpu --flex",
             "cpu --region us-east1-a",
             "cpu --duration 8d",
-            "gpu",
             "gpu --duration 45m",
             "gpu --duration 8h --spot --flex-wait 10m",
             "gpu --duration 8h --flex --flex-wait 89s",
@@ -223,17 +222,10 @@ class DgcloudTests(unittest.TestCase):
                 },
             )
             query.reset_mock()
+            worldwide = {"us-west4", "asia-east1", "europe-west4", "africa-south1"}
+            cloud.call.return_value["items"] = [{"name": r} for r in worldwide]
             ca.plan(cloud, GPU)
-            self.assertEqual(
-                {c.args[2] for c in query.call_args_list},
-                {
-                    "asia-east1",
-                    "asia-east2",
-                    "asia-northeast1",
-                    "asia-northeast2",
-                    "asia-northeast3",
-                },
-            )
+            self.assertEqual({c.args[2] for c in query.call_args_list}, worldwide)
 
     def test_machine_type_controls_admission_and_quota(self):
         req = ca.Request("cpu", "STANDARD", 3600, machine_type="e2-standard-8")

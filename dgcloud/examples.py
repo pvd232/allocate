@@ -48,6 +48,7 @@ EXAMPLES = {
         ("doctor --json", "Read all checks as JSON"),
     ],
     "cpu": [
+        ("cpu --scp README.md --no-tunnel --plan", "Preview a minimal CPU upload"),
         ("cpu", "Launch from this checkout or start bare outside Git"),
         ("cpu --bare", "Skip the checkout even inside a repository"),
         ("cpu --restore", "Resume the latest compatible save on a new CPU"),
@@ -83,6 +84,8 @@ EXAMPLES = {
         ),
     ],
     "gpu": [
+        ("gpu --scp README.md --no-tunnel --plan", "Preview a minimal GPU upload"),
+        ("gpu --plan", "Search worldwide for a four-hour GPU"),
         ("gpu --duration 4h --plan", "Preview GPU placement without launching"),
         ("gpu --spot --duration 4h", "Launch a Spot L4 from this checkout"),
         (
@@ -148,6 +151,8 @@ EXAMPLES = {
         ("cost gpu --duration 2h --json", "Read two hours of GPU costs as JSON"),
     ],
     "scp": [
+        ("scp data cpu: --gcp-project demo-lab --plan", "Preview a project transfer"),
+        ("scp cpu:data gpu:", "Transfer directly between workers"),
         ("scp ./data gpu:", "Upload data into the GPU project"),
         ("scp gpu:results/ ./results", "Download GPU results"),
         ("scp ./data cpu:", "Upload data into the CPU project"),
@@ -158,6 +163,9 @@ EXAMPLES = {
         (f"ssh gpu {nomenclature.VM_NAME}", "Choose one GPU from dgcloud status"),
     ],
     "save": [
+        ("save --watch", "Print future periodic saves"),
+        ("save --hush", "Silence future periodic saves"),
+        ("save --status", "Check the latest autosave"),
         ("save", "Save this worker or all running workers from the launch computer"),
         ("save --plan", "Check what would be saved without uploading"),
         ("save gpu --plan", "Preview a GPU save"),

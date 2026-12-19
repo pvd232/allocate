@@ -20,8 +20,8 @@ from .capacity_advisor import (
     GPU_MACHINE,
     MIN_SPOT_SECONDS,
     Request,
-    placement_regions,
     plan,
+    search_regions,
 )
 from .cloud import ApiError
 
@@ -340,26 +340,14 @@ def compare(cloud, kind, region=None, refresh=False, *, machine_type=None):
         machine_type=machine_type,
         nat=cloud.settings.nat,
     )
-    if region == "us":
-        regions = sorted(
-            r["name"]
-            for r in cloud.call("/regions?maxResults=500")["items"]
-            if r["name"].startswith("us-")
-        )
-        if not regions:
-            raise ValueError("No US regions returned")
-    else:
-        regions = (region,) if region else placement_regions(cloud.settings, kind)
-
+    regions = search_regions(cloud, kind, region)
     return placement(cloud, req, regions=regions, refresh=refresh)
 
 
 def placement(cloud, req, *, regions=None, refresh=False):
     """Share eligible placements and ranking between previews, launches and Spot."""
     if regions is None:
-        regions = (
-            (req.region,) if req.region else placement_regions(cloud.settings, req.kind)
-        )
+        regions = search_regions(cloud, req.kind, req.region)
         # A pinned launch has no regional price choice. A Spot comparison
         # still requests both rates, even for a single region.
         if len(regions) == 1:
@@ -404,8 +392,7 @@ def placement(cloud, req, *, regions=None, refresh=False):
         for r in regions
     }
     rows = report.get("ranked", [])
-    if req.kind == "cpu":
-        latency.annotate(rows)
+    latency.annotate(rows)
     model = rate_model(req.model)
     for row in rows:
         rate = report["usd_per_hour"][row["region"]].get(model)
@@ -415,8 +402,10 @@ def placement(cloud, req, *, regions=None, refresh=False):
     # Stable sorting preserves the advisor's order for tied or missing rates.
     rows.sort(
         key=lambda row: (
-            row.get("latency_fallback", False),
+            req.kind == "cpu" and row.get("latency_fallback", False),
             row.get("compute_usd_per_hour", math.inf),
+            bool(req.data_region and req.data_region != row["region"]),
+            req.kind == "gpu" and row.get("latency_fallback", False),
         )
     )
     return report

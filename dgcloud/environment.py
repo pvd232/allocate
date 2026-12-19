@@ -6,6 +6,7 @@ import shlex
 import subprocess
 import sys
 import tomllib
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 
@@ -248,7 +249,9 @@ def import_copies(bucket, prefix, owner, workspace):
         for path in (root / ".viper/pointers/versions").glob("*.sha256")
         if re.fullmatch("[0-9a-f]{64}", path.stem) and path.resolve() == path
     }
-    config = _manifest(root, "HEAD", "pyproject.toml").get("tool", {}).get("dgcloud", {})
+    config = (
+        _manifest(root, "HEAD", "pyproject.toml").get("tool", {}).get("dgcloud", {})
+    )
     hydrate = config.get("hydrate") is True
     required = set()
     manifest = root / ".viper/pointers/required.sha256"
@@ -256,11 +259,16 @@ def import_copies(bucket, prefix, owner, workspace):
         required = set(manifest.read_text().splitlines())
         if not required or required - pointers.keys():
             raise ValueError("Missing or invalid required VIPER version pins")
-    count = 0
-    print(f"Fetching VIPER artifacts · {owner}/{workspace}")
-    for key in cloud.provider.iter_discovery(destination, "snapshots"):
-        if not re.fullmatch(r"snapshots/[0-9a-f]{64}/copies/[0-9a-f]{64}\.json", key):
-            continue
+    print("DGCLOUD_STAGE Listing VIPER snapshots", flush=True)
+    keys = [
+        key
+        for key in cloud.provider.iter_discovery(destination, "snapshots")
+        if re.fullmatch(r"snapshots/[0-9a-f]{64}/copies/[0-9a-f]{64}\.json", key)
+    ]
+
+    def restore_one(key):
+        # VIPER owns snapshot locks, digest checks and registry transactions.
+
         raw = cloud.provider.read_discovery(destination, key)
         if raw is None:
             raise RuntimeError("VIPER snapshot record disappeared during recovery")
@@ -268,17 +276,50 @@ def import_copies(bucket, prefix, owner, workspace):
         digest = document_digest(copy)
         if key != f"snapshots/{document_digest(copy.source)}/copies/{digest}.json":
             raise ValueError("VIPER snapshot record failed digest verification")
-        pointer = pointers.pop(digest, None)
-        if pointer and not cloud.matches_copy_version(copy, pointer.read_text().strip()):
+        pointer = pointers.get(digest)
+        if pointer and not cloud.matches_copy_version(
+            copy, pointer.read_text().strip()
+        ):
             raise ValueError(f"VIPER snapshot differs from restored pointer {digest}")
         if hydrate:
-            import_publication_copies([copy], root=root, targets=(target,), hydrate=True)
+            import_publication_copies(
+                [copy], root=root, targets=(target,), hydrate=True
+            )
         else:
             import_publication_copies([copy], root=root, targets=(target,))
+        return digest, sum(member.bytes for member in copy.source_files)
+
+    count = verified = 0
+
+    def completed(result):
+        nonlocal count, verified
+        digest, size = result
+        pointers.pop(digest, None)
         count += 1
+        verified += size
+        unit, divisor = ("GB", 1e9) if verified >= 1e9 else ("MB", 1e6)
+        print(
+            f"DGCLOUD_STAGE Restoring VIPER · {count}/{len(keys)} snapshots · {verified / divisor:.2f} {unit} verified",
+            flush=True,
+        )
+
+    print(f"DGCLOUD_STAGE Restoring VIPER · 0/{len(keys)} snapshots", flush=True)
+    if keys:
+        # Initialize a new registry once before opening parallel writers.
+        completed(restore_one(keys[0]))
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            pending = [pool.submit(restore_one, key) for key in keys[1:]]
+            try:
+                for task in as_completed(pending):
+                    completed(task.result())
+            finally:
+                for task in pending:
+                    task.cancel()
     if hydrate and (not count or required.intersection(pointers)):
         missing = sorted(required.intersection(pointers))
-        raise RuntimeError(f"Incomplete VIPER workspace, fetched {count}, missing {missing}")
+        raise RuntimeError(
+            f"Incomplete VIPER workspace, fetched {count}, missing {missing}"
+        )
     print(f"VIPER · {count} snapshots restored")
     if pointers and not required:
         print(f"Warning: {len(pointers)} VIPER pointers unavailable in this workspace")

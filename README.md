@@ -27,7 +27,7 @@ dgcloud cpu --standard --duration 30m
 
 Run `exit` to disconnect, then `dgcloud release cpu` on the launching computer to retire the worker. To preserve changes, [configure recovery before launch](#pick-up-where-you-left-off).
 
-For a GPU, choose a time limit or supply one in your project configuration. The current GPU shape uses one L4.
+CPU and GPU leases default to four hours. Override with `--duration` or in your project configuration. The current GPU shape uses one L4.
 
 ```sh
 dgcloud gpu --spot --duration 4h
@@ -39,15 +39,35 @@ Use the SSH command printed at launch. Each saved account and project has its ow
 
 ```sh
 dgcloud cpu bami --scp ./data
-dgcloud gpu bami --duration 4h --scp ./data
+dgcloud gpu bami --scp ./data
+dgcloud gpu bami --scp cpu:inputs
+dgcloud scp cpu:data gpu:
 dgcloud scp ./data gpu:
 dgcloud scp gpu:results/ ./results
 dgcloud scp ./data cpu: --plan
 ```
 
-Launch with `--scp` to copy into the project after setup and enter SSH in an interactive terminal. Standalone `scp` uses a running worker only. Paths after the colon start in its launch checkout. Use a full VM name for multiple matches. Specify `--account NAME` to select a saved profile once. Preview with `--plan`.
+Launch with `--scp` to copy only the named data into the project after setup and enter SSH in an interactive terminal. The checkout, dependency installation, Lean build, recovery replay and save services still run. Automatic VIPER hydration and configured input downloads are skipped for this launch. A regular launch restores snapshots with up to four workers and reports verified snapshot sizes, including cache reuse.
+
+For a worker-to-worker copy, the launch computer verifies both VMs over IAP and opens a temporary SSH agent restricted to the two hosts for 120 seconds of authentication. The source sends files over private SSH to the destination. Both must permit private SSH connectivity. Payloads stay off the launch computer. No credential is installed by the transfer.
+ Standalone `scp` uses a running worker only. Paths after the colon start in its launch checkout. Use a full VM name for multiple matches. Specify `--account NAME` to select a saved profile once. Preview with `--plan`.
 
 Transfers use rsync over the selected account’s IAP route, show progress, and leave unrelated destination files alone. Rerun a transfer to resume. Existing matching paths can be overwritten. Symlinks, Git internals, and common credential files are skipped. Only transfer data you intend to share. The regular save policy applies to completed files. Use ignored paths for disposable inputs and VIPER for durable artifacts. Untracked binaries outside those paths can make a save partial and block release.
+
+### Automatic worker tunnels
+
+In `~/.config/dgcloud/config.toml`, map each profile, project and machine type to its own Secret Manager secret name. Set the account email to bind the profile to its principal.
+
+```toml
+[work.example-project]
+account = "user@example.org"
+[work.example-project.cpu]
+tunnel = "bami-cpu-work"
+[work.example-project.gpu]
+tunnel = "bami-gpu-work"
+```
+
+Configure only existing secrets. The worker receives the selected project’s names, so nested launches use the same map. Use `--no-tunnel` to skip it once or `--tunnel SECRET_NAME` to override it. A project checkout cannot supply credentials or tunnel defaults.
 
 ### Git access over SSH
 
@@ -62,7 +82,7 @@ New launches pick up the setting automatically. For a running worker, refresh it
 
 ## How dgcloud chooses a zone
 
-Use `dgcloud spot cpu` or `dgcloud spot gpu` to compare Spot and Standard prices. Preview the launch order with `dgcloud cpu --spot --plan` or `dgcloud gpu --standard --duration 8h --plan`. CPU and GPU workers default to interruptible Spot capacity. Use `--standard` for uninterrupted scheduling or leases under one hour. CPUs default to US regions and GPUs to East Asia. Set `gcp.regions` to change the search area. A single-region launch or preview skips the price lookup. Use `dgcloud spot gpu --region asia-east1` to check both rates for one region.
+Use `dgcloud spot cpu` or `dgcloud spot gpu` to compare Spot and Standard prices. Preview the launch order with `dgcloud cpu --spot --plan` or `dgcloud gpu --standard --duration 8h --plan`. CPU and GPU workers default to interruptible Spot capacity. Use `--standard` for uninterrupted scheduling or leases under one hour. CPUs default to US regions. GPUs search all regions returned by Compute Engine. Limit the search with `--region us` or a specific region. Set `gcp.regions` to change the search area. A single-region launch or preview skips the price lookup. Use `dgcloud spot gpu --region asia-east1` to check both rates for one region.
 
 The CLI checks quotas, machine availability and networking. Spot requires at least an hour of forecast availability. Previews and launches rank eligible zones by hourly compute price. Capacity advice breaks ties. Zones with missing prices follow priced zones. If the catalog is unavailable, dgcloud keeps the eligible zones in advisor order within each latency group.
 

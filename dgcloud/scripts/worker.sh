@@ -80,6 +80,7 @@ fi
 workspace="$HOME/projects/$project"
 mkdir -p "$HOME/projects"
 [[ ! -e $workspace && ! -L $workspace ]]
+echo "DGCLOUD_STAGE Checking out project"
 git clone --single-branch --branch "$branch" -- "$infra/source.bundle" "$workspace"
 cd "$workspace"
 if [[ $(git rev-parse HEAD) != "$revision" ]]; then
@@ -113,6 +114,7 @@ if [[ -f uv.lock && -f pyproject.toml ]]; then
     if ! command -v uv >/dev/null; then
         bash "$scripts/install_uv.sh" "$HOME/.local/bin/uv"
     fi
+    echo "DGCLOUD_STAGE Installing Python dependencies"
     bash "$scripts/sync_environment.sh" "$match" uv sync --locked
 else
     python3 -IB "$infra/dgcloud/environment.py"
@@ -121,6 +123,7 @@ python3 -IBu "$infra/dgcloud/provision.py" "$revision" "$bucket"
 fi
 
 if [[ -n $bucket ]]; then
+    echo "DGCLOUD_STAGE Starting automatic saves"
     user=$(id -un)
     [[ $user =~ ^[a-z_][a-z0-9_-]*$ ]]
     sudo -n tee /etc/systemd/system/dgcloud-autosave.service >/dev/null <<UNIT

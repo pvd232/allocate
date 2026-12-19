@@ -470,6 +470,7 @@ _MODULES = (
     "accounts",
     "autosave",
     "buckets",
+    "cache_refresh",
     "capacity_advisor",
     "cli",
     "cloud",

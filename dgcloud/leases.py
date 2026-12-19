@@ -9,11 +9,12 @@ import socket
 import sys
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import capacity_advisor as advisor
 from . import network, pricing, progress
-from .cloud import error_message
+from .cloud import ApiError, error_message
 from .ownership import attribute, owner_id, owns
 from .ssh_config import PREFIX, role
 
@@ -249,11 +250,20 @@ def cache_image_identity(cloud, req):
     return image["id"]
 
 
+def cache_disk_name(record):
+    """The provider chooses the secondary disk name during regional admission."""
+    name = record["name"]
+    disk = record.get("cache_disk_name", name + "-cache")
+    if disk not in (name + "-cache", name + "-1"):
+        raise RuntimeError("Unexpected cache disk name in lease")
+    return disk
+
+
 def verify_cache_disk(cloud, record, *, origin=False):
     """Verify the pinned, attached disposable cache disk before acting on its VM."""
     if not record.get("cache_image"):
         return
-    name = record["name"] + "-cache"
+    name = cache_disk_name(record)
     disk = cloud.call(f"/zones/{record['zone']}/disks/{name}", missing=True)
     if not matches_resource(disk, name, record.get("cache_disk_id")):
         raise RuntimeError("Environment cache disk was replaced or disappeared")
@@ -313,7 +323,9 @@ def verify(record, vm, disk, *, project, owner):
     if record.get("cache_image"):
         extra = attachments[1]
         if (
-            not _attached(extra, link + "-cache", boot=False)
+            not _attached(
+                extra, link + cache_disk_name(record).removeprefix(name), boot=False
+            )
             or extra.get("deviceName") != "environment-cache"
             or extra.get("mode", "READ_WRITE") != "READ_WRITE"
         ):
@@ -365,7 +377,7 @@ def release(cloud, name):
         ):
             progress.stage("Waiting for image disk removal")
         elif record.get("cache_image") and cloud.call(
-            f"{scope}/disks/{name}-cache", missing=True
+            f"{scope}/disks/{cache_disk_name(record)}", missing=True
         ):
             progress.stage("Waiting for environment cache disk removal")
         else:
@@ -388,6 +400,122 @@ def release(cloud, name):
             }
         time.sleep(2)
     raise RuntimeError(f"VM or disk still present. Inspect {path}")
+
+
+def regional_body(body, zones, eligible):
+    """Request exactly one instance, preserving the zonal launch's properties."""
+    properties = dict(body)
+    name = properties.pop("name")
+    properties["machineType"] = body["machineType"].rsplit("/", 1)[-1]
+    properties["disks"] = [
+        {
+            **disk,
+            "initializeParams": {
+                **{
+                    key: value
+                    for key, value in disk["initializeParams"].items()
+                    if key != "diskName"
+                },
+                "diskType": disk["initializeParams"]["diskType"].rsplit("/", 1)[-1],
+            },
+        }
+        for disk in body["disks"]
+    ]
+    properties["guestAccelerators"] = [
+        {**item, "acceleratorType": item["acceleratorType"].rsplit("/", 1)[-1]}
+        for item in body["guestAccelerators"]
+    ]
+    return {
+        "count": "1",
+        "minCount": "1",
+        "perInstanceProperties": {name: {}},
+        "instanceProperties": properties,
+        "locationPolicy": {
+            "locations": {
+                "zones/" + zone: {"preference": "ALLOW" if zone in eligible else "DENY"}
+                for zone in zones
+            },
+        },
+    }
+
+
+def regional_resources(cloud, name, zones, *, cache):
+    """Check every possible zone, including any excluded by placement advice."""
+
+    def inspect(zone):
+        scope = "/zones/" + zone
+        vm, disk = resources(cloud, scope, name)
+        extra = cloud.call(f"{scope}/disks/{name}-1", missing=True) if cache else None
+        legacy = (
+            cloud.call(f"{scope}/disks/{name}-cache", missing=True) if cache else None
+        )
+        return zone, (vm, disk, extra, legacy)
+
+    with ThreadPoolExecutor(max_workers=min(len(zones), 8)) as pool:
+        return {zone: row for zone, row in pool.map(inspect, zones) if any(row)}
+
+
+def regional_insert(cloud, req, region, candidates, record, attempt, body):
+    """Return the admitted zone, or None after a definitive empty rejection."""
+    eligible = {row["zone"] for row in candidates}
+    zones = sorted(
+        {url.rsplit("/", 1)[-1] for url in cloud.call("/regions/" + region)["zones"]}
+    )
+    if not eligible.issubset(zones) or any(
+        z.rsplit("-", 1)[0] != region for z in zones
+    ):
+        raise RuntimeError("Regional zone inventory changed")
+    name = record["name"]
+    if regional_resources(cloud, name, zones, cache=bool(req.cache_image)):
+        raise RuntimeError("Unexpected existing regional VM or disk")
+    scope = "/regions/" + region
+    attempt.update(scope=scope, zones=zones, eligible_zones=sorted(eligible))
+    save(record)
+    progress.stage(f"Creating GPU worker in {region} · provider-selected zone")
+    try:
+        op = cloud.call(
+            f"{scope}/instances/bulkInsert?requestId={attempt['request_id']}",
+            "POST",
+            regional_body(body, zones, eligible),
+        )
+    except ApiError as exc:
+        if exc.status not in (400, 403, 404):
+            raise
+        terminal = {"error": {"message": str(exc)}}
+    else:
+        attempt["operation"] = op["name"]
+        save(record)
+        terminal = cloud.wait(scope, op)
+    present = regional_resources(cloud, name, zones, cache=bool(req.cache_image))
+    if terminal.get("error"):
+        if present:
+            raise RuntimeError(f"Partial regional allocation for {name}. No fallback.")
+        attempt.update(status="failed", error=terminal["error"])
+        record["status"] = "failed"
+        save(record)
+        progress.stage("Regional admission rejected · trying ranked zones")
+        return None
+    if len(present) != 1:
+        raise RuntimeError(
+            f"Regional allocation for {name} is not unique. No fallback."
+        )
+    zone, (vm, disk, extra, legacy) = next(iter(present.items()))
+    if (
+        zone not in eligible
+        or not vm
+        or not disk
+        or legacy
+        or (req.cache_image and not extra)
+    ):
+        raise RuntimeError(
+            f"Regional allocation for {name} differs from request. No fallback."
+        )
+    attempt["placement"] = next(row for row in candidates if row["zone"] == zone)
+    record["zone"] = zone
+    if req.cache_image:
+        record["cache_disk_name"] = name + "-1"
+    save(record)
+    return zone
 
 
 def admit(cloud, req, report, *, check_cancel=None):
@@ -428,6 +556,7 @@ def admit(cloud, req, report, *, check_cancel=None):
     if req.model == "SPOT":
         record["preemption_notice_seconds"] = NOTICE_SECONDS
     tried = set()
+    regional_tried = set()
     # Try available zones first. A wait budget is shared by the entire launch.
     queue_budget = req.flex_wait if req.model == "FLEX_START" else 0
     refreshes = 0
@@ -471,7 +600,22 @@ def admit(cloud, req, report, *, check_cancel=None):
             queue_budget = 0
         if check_cancel:
             check_cancel()
-        tried.add(zone)
+        candidates = [
+            row
+            for row in report["ranked"]
+            if row["region"] == region
+            and row["zone"] not in tried
+            and time.time() - row["checked_at"] < advisor.ADVICE_TTL
+        ]
+        regional = (
+            req.kind == "gpu"
+            and req.model != "FLEX_START"
+            and req.prefer_ready_network
+            and region not in regional_tried
+            and len(candidates) > 1
+        )
+        if not regional:
+            tried.add(zone)
         attempt = {
             "placement": candidate,
             "network": gateway,
@@ -496,13 +640,24 @@ def admit(cloud, req, report, *, check_cancel=None):
         )
         if record.get("save_key"):
             body["labels"]["dgcloud-save-key"] = record["save_key"]
-        progress.stage(f"Creating {_vm_label(record)} in {zone}")
-        op = cloud.call(
-            f"{scope}/instances?requestId={attempt['request_id']}", "POST", body
-        )
-        attempt["operation"] = op["name"]
-        save(record)
-        terminal = cloud.wait(scope, op, queue_seconds=queue_seconds)
+        if regional:
+            regional_tried.add(region)
+            selected = regional_insert(
+                cloud, req, region, candidates, record, attempt, body
+            )
+            if selected is None:
+                continue
+            zone = selected
+            scope = "/zones/" + zone
+            terminal = {}
+        else:
+            progress.stage(f"Creating {_vm_label(record)} in {zone}")
+            op = cloud.call(
+                f"{scope}/instances?requestId={attempt['request_id']}", "POST", body
+            )
+            attempt["operation"] = op["name"]
+            save(record)
+            terminal = cloud.wait(scope, op, queue_seconds=queue_seconds)
         if terminal.get("error"):
             attempt.update(status="failed", error=terminal["error"])
             record["status"] = "failed"
@@ -534,9 +689,10 @@ def admit(cloud, req, report, *, check_cancel=None):
         if req.build_source:
             record["target_id"] = cloud.call(f"{scope}/disks/{name}-target")["id"]
         if req.cache_image:
-            cache = cloud.call(f"{scope}/disks/{name}-cache", missing=True)
+            disk_name = cache_disk_name(record)
+            cache = cloud.call(f"{scope}/disks/{disk_name}", missing=True)
             if not isinstance(cache, dict) or not matches_resource(
-                cache, name + "-cache", cache.get("id")
+                cache, disk_name, cache.get("id")
             ):
                 raise RuntimeError("Environment cache disk identity unavailable")
             record["cache_disk_id"] = cache["id"]

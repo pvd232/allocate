@@ -96,7 +96,8 @@ GPU prices include the G2 cores, memory and one L4. Flex-start estimates use the
 
 Only CPU placement moves regions above 100 ms to a fallback group after all other regions. Unknown latency carries no penalty. Each group follows the same price ranking.
 
-The CLI times five short echoes when verifying an SSH shortcut through IAP. Previews use local readings and never launch probes. The latest median per region expires after 24 hours and applies only to the same machine and time zone reference point. Delete `~/.cache/dgcloud/ssh-rtt-v1` to reset after a network change.
+Setup reuses a private, launch-scoped IAP SSH connection and closes it before
+publishing the shortcut. The CLI times five short echoes when verifying an SSH shortcut through IAP. Previews use local readings and never launch probes. The latest median per region expires after 24 hours and applies only to the same machine and time zone reference point. Delete `~/.cache/dgcloud/ssh-rtt-v1` to reset after a network change.
 
 A tilde on an SSH time marks a prediction. dgcloud fits a straight line to at least four distinct distances in the same geographic group, within the observed range. The fit must predict held-out regions better than a constant median. A prediction moves a region to fallback only if it exceeds 100 ms by more than the largest held-out error. A direct reading always wins. JSON distinguishes `ssh_rtt_ms` from `estimated_ssh_rtt_ms`.
 
@@ -384,6 +385,11 @@ Git commit. The launch host fetches that commit from the same GitHub owner's
 locked sync. Each launch authenticates the selected source and the exact VIPER
 pin independently of the environment cache.
 
+For a regular GPU launch with several eligible zones in one region, the
+provider can admit one GPU directly in that region. A definitive regional
+rejection falls back to the ranked zones only after checking that no VM or
+disk was created. Unresolved requests stop instead of risking duplicate VMs.
+
 A recent verified project image is reusable across changed source revisions and
 locks: CPU launches boot it directly, GPU launches retain the native NVIDIA CUDA
 boot image and attach a private, auto-deleting clone as a cache disk. Python
@@ -395,7 +401,13 @@ changed components. A source revision change alone need not rebuild the image.
 A verified exact image still requires offline sync and Lake verification in no-build mode.
 
 Use `dgcloud image build bami --with-tunnel` to prepare or explicitly refresh the
-reusable cache; automatic launches only build when no eligible cache exists.
+reusable cache. A missing eligible cache is built before launch. A normal
+laptop launch that reuses a compatible but stale project environment cache
+schedules the exact replacement after SSH readiness. One detached build per
+project, account and cache identity runs at a time; the terminal prints its
+local log path. The existing verified cache stays usable while the replacement
+is built and verified. Worker-initiated launches and restored historical runs
+reuse caches without scheduling detached refreshes.
 Inspect `dgcloud image inspect bami --cuda --json` to see the independent native
 CUDA image and environment cache. `dgcloud image verify bami` runs a temporary
 GPU verifier, including an offline sync and CUDA smoke test, then removes its

@@ -10,7 +10,7 @@ import tarfile
 import tempfile
 import time
 import tomllib
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlencode
@@ -299,13 +299,44 @@ def ssh_route(cloud, vm):
     return ssh, flags
 
 
-def connection(cloud, vm):
+@contextmanager
+def multiplex():
+    """Keep the authenticated SSH transport private to one launch."""
+    with tempfile.TemporaryDirectory(prefix="dg-", dir="/tmp") as directory:
+        path = str(Path(directory) / "ssh")
+        try:
+            yield path
+        finally:
+            if Path(path).exists():
+                with suppress(OSError, subprocess.TimeoutExpired):
+                    subprocess.run(
+                        ["ssh", "-S", path, "-O", "exit", "localhost"],
+                        capture_output=True,
+                        check=False,
+                        timeout=5,
+                    )
+
+
+def connection(cloud, vm, *, control_path=None):
     """Wait for IAP SSH readiness and return the worker command components."""
     ssh, flags = ssh_route(cloud, vm)
+    if control_path is not None:
+        flags.extend(
+            [
+                "-o",
+                "ControlMaster=auto",
+                "-o",
+                "ControlPersist=60",
+                "-o",
+                f"ControlPath={control_path}",
+            ]
+        )
     progress.stage("Waiting for SSH through IAP")
     # A long connect timeout just delays observing a boot that became ready.
     # Retain a generous retry window and use the original route for real work.
-    probe_flags = ["ConnectTimeout=5" if flag == "ConnectTimeout=10" else flag for flag in flags]
+    probe_flags = [
+        "ConnectTimeout=5" if flag == "ConnectTimeout=10" else flag for flag in flags
+    ]
     deadline = time.monotonic() + 240
     for attempt in range(1, 31):
         progress.detail(f"attempt {attempt}/30")
@@ -823,10 +854,15 @@ def build(
     nat=None,
     verbose=False,
     source=None,
+    expected=None,
 ):
     """Create or reuse a CPU image and mark it verified after a clean offline boot."""
     progress.stage("Checking for a matching CPU image")
     name, base, files = image_spec(cloud, slug, manifests, with_tunnel=with_tunnel)
+    if expected is not None and name != expected:
+        raise RuntimeError(
+            "Image inputs changed before refresh; retry at the next launch"
+        )
     family = _family(slug)
     path = "/global/images/" + name
     image = cloud.call(path, missing=True)

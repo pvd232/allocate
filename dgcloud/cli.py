@@ -9,8 +9,8 @@ import signal
 import subprocess
 import sys
 import tempfile
-from contextlib import contextmanager, redirect_stdout
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, redirect_stdout
 from dataclasses import replace
 from functools import partial
 from itertools import groupby
@@ -24,6 +24,7 @@ from dgcloud import (
     __version__,
     accounts,
     buckets,
+    cache_refresh,
     config,
     deploy_keys,
     gcp_setup,
@@ -1323,7 +1324,7 @@ def launch(args, cloud, directory):
         if hasattr(args, "profile_override")
         else ""
     )
-    with setup_lease(cloud, req, report) as lease:
+    with setup_lease(cloud, req, report) as lease, project.multiplex() as control_path:
         name, zone = lease["name"], lease["zone"]
         direct = accounts.sdk_prefix() + (
             f"gcloud compute ssh {name} --tunnel-through-iap --project={cloud.project} "
@@ -1336,7 +1337,7 @@ def launch(args, cloud, directory):
             )
         if label:
             worker.check_tunnel(cloud, label, lease=lease)
-        host = lifecycle.connection(cloud, lease)
+        host = lifecycle.connection(cloud, lease, control_path=control_path)
         if inherited:
             deploy_keys.inherit(host, lease, inherited)
 
@@ -1386,6 +1387,24 @@ def launch(args, cloud, directory):
 
     if source:
         peers.try_pair(cloud, name)
+    if (
+        source
+        and not upload
+        and args.restore is None
+        and args.image == "auto"
+        and selection.get("match") == "compatible"
+        and selection.get("cache_capable")
+        and seed.MARKER in source.manifests
+        and cloud.account != cloud.service_account
+    ):
+        cache_refresh.schedule(
+            cloud,
+            source,
+            selection,
+            lease["zone"].rsplit("-", 1)[0],
+            with_tunnel=bool(args.tunnel),
+            nat=req.nat,
+        )
     if upload:
         return transfer.deliver(
             cloud, lease, upload, upload_source, shell=not args.json
